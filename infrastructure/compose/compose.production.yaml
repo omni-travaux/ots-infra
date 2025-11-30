@@ -1,0 +1,339 @@
+services:
+  traefik:
+    image: 'traefik:v3.0'
+    container_name: traefik
+    restart: unless-stopped
+    command:
+      - "--configFile=/etc/traefik/traefik.yml"
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - '/var/run/docker.sock:/var/run/docker.sock:ro'
+      - '../monitoring/traefik.yml:/etc/traefik/traefik.yml:ro'
+      - '../monitoring/dynamic.yml:/etc/traefik/dynamic.yml:ro'
+      - 'traefik-certificates:/letsencrypt'
+      - '../../back-end/logs:/logs'
+    environment:
+      - 'ACME_EMAIL=${ACME_EMAIL:-admin@example.com}'
+      - 'MONITORING_AUTH=${MONITORING_AUTH}'
+    networks:
+      - ots-network
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.traefik-dashboard.rule=Host(`traefik.${DOMAIN:-localhost}`)"
+      - "traefik.http.routers.traefik-dashboard.service=api@internal"
+      - "traefik.http.routers.traefik-dashboard.entrypoints=websecure"
+      - "traefik.http.routers.traefik-dashboard.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.traefik-dashboard.middlewares=monitoring-auth@file,security-headers@file,admin-ip-whitelist@file"
+
+  postgres:
+    image: 'postgres:17.4'
+    container_name: postgres
+    restart: unless-stopped
+    environment:
+      - 'POSTGRES_DB=${POSTGRES_DB:-ots_erp_db}'
+      - 'POSTGRES_PASSWORD=${POSTGRES_PASSWORD}'
+      - 'POSTGRES_USER=${POSTGRES_USER:-otsadmin}'
+      - 'POSTGRES_INITDB_ARGS=--encoding=UTF-8 --lc-collate=C --lc-ctype=C'
+    volumes:
+      - 'postgres-data:/var/lib/postgresql/data'
+    networks:
+      - ots-network
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_READ_SEARCH
+      - SETUID
+      - SETGID
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-otsadmin}" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  minio:
+    image: 'minio/minio:RELEASE.2025-09-07T16-13-09Z-cpuv1'
+    container_name: minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      - 'MINIO_ROOT_USER=${MINIO_ROOT_USER}'  # MUST be strong
+      - 'MINIO_ROOT_PASSWORD=${MINIO_ROOT_PASSWORD}'  # Min 32 chars
+      - 'MINIO_BROWSER_REDIRECT_URL=https://minio-console.${DOMAIN}'
+    volumes:
+      - 'minio-data:/data'
+    networks:
+      - ots-network
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:9000/minio/health/live" ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    labels:
+      - "traefik.enable=true"
+      # MinIO API
+      - "traefik.http.routers.minio-api.rule=Host(`minio.${DOMAIN:-localhost}`)"
+      - "traefik.http.routers.minio-api.entrypoints=websecure"
+      - "traefik.http.routers.minio-api.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.minio-api.middlewares=security-headers@file,rate-limit@file"
+      - "traefik.http.services.minio-api.loadbalancer.server.port=9000"
+      # MinIO Console - Protected
+      - "traefik.http.routers.minio-console.rule=Host(`minio-console.${DOMAIN:-localhost}`)"
+      - "traefik.http.routers.minio-console.entrypoints=websecure"
+      - "traefik.http.routers.minio-console.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.minio-console.middlewares=security-headers@file,admin-ip-whitelist@file"
+      - "traefik.http.services.minio-console.loadbalancer.server.port=9001"
+
+  ots-erp-back:
+    image: 'ots-erp-backend:latest'
+    container_name: ots-erp-backend
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    environment:
+      - 'SPRING_PROFILES_ACTIVE=production'
+      - 'SPRING_DATASOURCE_URL=jdbc:postgresql://postgres:5432/${POSTGRES_DB:-ots_erp_db}'
+      - 'SPRING_DATASOURCE_USERNAME=${POSTGRES_USER:-otsadmin}'
+      - 'SPRING_DATASOURCE_PASSWORD=${POSTGRES_PASSWORD}'
+      - 'SPRING_BOOT_ADMIN_CLIENT_URL=http://spring-boot-admin:8080'
+      - 'MINIO_URL=http://minio:9000'
+      - 'MINIO_ACCESS_KEY=${MINIO_ROOT_USER}'
+      - 'MINIO_SECRET_KEY=${MINIO_ROOT_PASSWORD}'
+      - 'MINIO_BUCKET_NAME=${MINIO_BUCKET_NAME:-ots-erp}'
+      - 'SERVER_PORT=8080'
+      - 'MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE=health,info,prometheus'
+      - 'MANAGEMENT_ENDPOINT_HEALTH_SHOW_DETAILS=when_authorized'
+    volumes:
+      - '../../back-end/logs:/app/logs'
+    networks:
+      - ots-network
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD-SHELL", "curl -f http://localhost:8080/actuator/health || exit 1" ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.backend-api.rule=Host(`${DOMAIN}`) && PathPrefix(`/api/v1`)"
+      - "traefik.http.routers.backend-api.entrypoints=websecure"
+      - "traefik.http.routers.backend-api.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.backend-api.middlewares=api-stripprefix,security-headers@file,rate-limit@file"
+      - "traefik.http.services.backend-api.loadbalancer.server.port=8080"
+      - "traefik.http.routers.backend-api.priority=2"
+      - "traefik.http.middlewares.api-stripprefix.stripprefix.prefixes=/api/v1"
+
+  ots-erp-front:
+    image: 'ots-erp-frontend:latest'
+    container_name: ots-erp-frontend
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /var/cache/nginx
+      - /var/run
+    networks:
+      - ots-network
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    healthcheck:
+      test: [ "CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:80/" ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.frontend.rule=Host(`${DOMAIN}`)"
+      - "traefik.http.routers.frontend.entrypoints=websecure"
+      - "traefik.http.routers.frontend.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.frontend.middlewares=security-headers@file,compress@file"
+      - "traefik.http.services.frontend.loadbalancer.server.port=80"
+      - "traefik.http.routers.frontend.priority=1"
+
+  spring-boot-admin:
+    image: 'codecentric/spring-boot-admin:3.3.3'
+    container_name: spring-boot-admin
+    restart: unless-stopped
+    environment:
+      - 'SPRING_BOOT_ADMIN_TITLE=OTS ERP Monitor - Production'
+      - 'SPRING_SECURITY_USER_NAME=${ADMIN_USER:-admin}'
+      - 'SPRING_SECURITY_USER_PASSWORD=${ADMIN_PASSWORD}'  # Strong password
+    networks:
+      - ots-network
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: [ "CMD-SHELL", "curl -f http://localhost:8080/actuator/health || exit 1" ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.spring-boot-admin.rule=Host(`admin.${DOMAIN:-localhost}`)"
+      - "traefik.http.routers.spring-boot-admin.entrypoints=websecure"
+      - "traefik.http.routers.spring-boot-admin.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.spring-boot-admin.middlewares=security-headers@file,admin-ip-whitelist@file"
+      - "traefik.http.services.spring-boot-admin.loadbalancer.server.port=8080"
+
+  prometheus:
+    image: 'prom/prometheus:v3.7.3'
+    container_name: prometheus
+    restart: unless-stopped
+    user: "65534:65534"  # Run as nobody
+    volumes:
+      - '../monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro'
+      - 'prometheus-data:/prometheus'
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--storage.tsdb.retention.time=30d'
+      - '--web.console.libraries=/usr/share/prometheus/console_libraries'
+      - '--web.console.templates=/usr/share/prometheus/consoles'
+      - '--web.enable-lifecycle'
+      - '--web.enable-admin-api'
+    networks:
+      - ots-network
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: [ "CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:9090/-/healthy || exit 1" ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.prometheus.rule=Host(`prometheus.${DOMAIN:-localhost}`)"
+      - "traefik.http.routers.prometheus.entrypoints=websecure"
+      - "traefik.http.routers.prometheus.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.prometheus.middlewares=monitoring-auth@file,security-headers@file,admin-ip-whitelist@file"
+      - "traefik.http.services.prometheus.loadbalancer.server.port=9090"
+
+  grafana:
+    image: 'grafana/grafana:12.1.4'
+    container_name: grafana
+    restart: unless-stopped
+    user: "472:472"  # Grafana user
+    environment:
+      - 'GF_SECURITY_ADMIN_USER=${GRAFANA_USER:-admin}'
+      - 'GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD}'
+      - 'GF_USERS_ALLOW_SIGN_UP=false'
+      - 'GF_SERVER_ROOT_URL=https://grafana.${DOMAIN:-localhost}'
+      - 'GF_SECURITY_COOKIE_SECURE=true'
+      - 'GF_SECURITY_COOKIE_SAMESITE=strict'
+      - 'GF_SECURITY_STRICT_TRANSPORT_SECURITY=true'
+      - 'GF_SECURITY_X_CONTENT_TYPE_OPTIONS=true'
+      - 'GF_SECURITY_X_XSS_PROTECTION=true'
+      - 'GF_AUTH_DISABLE_LOGIN_FORM=false'
+      - 'GF_AUTH_DISABLE_SIGNOUT_MENU=false'
+      - 'GF_SNAPSHOTS_EXTERNAL_ENABLED=false'
+    volumes:
+      - 'grafana-data:/var/lib/grafana'
+      - '../monitoring/grafana/provisioning:/etc/grafana/provisioning:ro'
+    networks:
+      - ots-network
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      - prometheus
+      - loki
+    healthcheck:
+      test: [ "CMD-SHELL", "curl -f http://localhost:3000/api/health || exit 1" ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.grafana.rule=Host(`grafana.${DOMAIN:-localhost}`)"
+      - "traefik.http.routers.grafana.entrypoints=websecure"
+      - "traefik.http.routers.grafana.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.grafana.middlewares=security-headers@file,compress@file"
+      - "traefik.http.services.grafana.loadbalancer.server.port=3000"
+
+  loki:
+    image: 'grafana/loki:3.6'
+    container_name: loki
+    restart: unless-stopped
+    user: "10001:10001"
+    command: -config.file=/etc/loki/config.yaml
+    volumes:
+      - 'loki-data:/loki'
+      - '../monitoring/loki-config.yaml:/etc/loki/config.yaml:ro'
+    networks:
+      - ots-network
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: [ "CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:3100/ready || exit 1" ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  promtail:
+    image: 'grafana/promtail:3.6'
+    container_name: promtail
+    restart: unless-stopped
+    user: "0:0"  # Needs root to read Docker socket
+    volumes:
+      - '../monitoring/promtail-config.yaml:/etc/promtail/config.yaml:ro'
+      - '../../back-end/logs:/var/log/ots-erp:ro'
+      - '/var/run/docker.sock:/var/run/docker.sock:ro'
+      - '/var/log:/var/log:ro'
+    command: -config.file=/etc/promtail/config.yaml
+    environment:
+      - 'ENVIRONMENT=production'
+    networks:
+      - ots-network
+    depends_on:
+      - loki
+
+networks:
+  ots-network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.20.0.0/16
+
+volumes:
+  postgres-data:
+    driver: local
+  minio-data:
+    driver: local
+  prometheus-data:
+    driver: local
+  grafana-data:
+    driver: local
+  loki-data:
+    driver: local
+  traefik-certificates:
+    driver: local

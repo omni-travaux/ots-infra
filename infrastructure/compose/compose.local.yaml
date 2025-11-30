@@ -1,0 +1,59 @@
+services:
+  postgres:
+    image: 'postgres:17.4'
+    environment:
+      - 'POSTGRES_DB=mydatabase'
+      - 'POSTGRES_PASSWORD=secret'
+      - 'POSTGRES_USER=myuser'
+    ports:
+      - '5432'
+    networks:
+      - ots-network
+
+  minio:
+    image: 'minio/minio:RELEASE.2025-09-07T16-13-09Z-cpuv1'
+    command: server /data --console-address ":9001"
+    environment:
+      - 'MINIO_ROOT_USER=minioadmin'
+      - 'MINIO_ROOT_PASSWORD=minioadmin'
+    ports:
+      - '9000:9000'
+      - '9001:9001'
+    networks:
+      - ots-network
+
+  ots-backend:
+    build:
+      context: '../../back-end'
+      dockerfile: 'Dockerfile'
+    environment:
+      - 'SPRING_DATASOURCE_URL=jdbc:postgresql://postgres:5432/mydatabase'
+      - 'SPRING_DATASOURCE_USERNAME=myuser'
+      - 'SPRING_DATASOURCE_PASSWORD=secret'
+      - 'MINIO_URL=http://minio:9000'
+      - 'MINIO_ACCESS_KEY=minioadmin'
+      - 'MINIO_SECRET_KEY=minioadmin'
+    ports:
+      - '8000:8000'
+    depends_on:
+      - postgres
+      - minio
+    networks:
+      - ots-network
+
+  ots-frontend:
+    build:
+      context: '../../front-end'
+      dockerfile: 'Dockerfile'
+    environment:
+      - 'VITE_API_URL=/api/v1'
+    ports:
+      - '80:80'
+    depends_on:
+      - ots-backend
+    networks:
+      - ots-network
+
+networks:
+  ots-network:
+    driver: bridge
