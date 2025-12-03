@@ -1,3 +1,4 @@
+version: "3.8"
 services:
   postgres:
     image: 'postgres:17.4'
@@ -8,7 +9,9 @@ services:
     ports:
       - '5432'
     networks:
-      - ots-network
+      ots-network:
+        aliases:
+          - postgres
 
   minio:
     image: 'minio/minio:RELEASE.2025-09-07T16-13-09Z-cpuv1'
@@ -20,7 +23,9 @@ services:
       - '9000:9000'
       - '9001:9001'
     networks:
-      - ots-network
+      ots-network:
+        aliases:
+          - minio
 
   ots-backend:
     build:
@@ -39,7 +44,9 @@ services:
       - postgres
       - minio
     networks:
-      - ots-network
+      ots-network:
+        aliases:
+          - ots-backend
 
   ots-frontend:
     build:
@@ -52,7 +59,9 @@ services:
     depends_on:
       - ots-backend
     networks:
-      - ots-network
+      ots-network:
+        aliases:
+          - ots-frontend
 
 networks:
   ots-network:
