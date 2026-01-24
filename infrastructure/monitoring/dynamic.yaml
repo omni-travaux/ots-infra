@@ -25,11 +25,43 @@ http:
           - "PATCH"
           - "OPTIONS"
         accessControlAllowOriginList:
-          - "${DOMAIN}"
+          - "https://omni-travaux.com"
         accessControlAllowHeaders:
-          - "*"
-        accessControlMaxAge: 100
+          - "Authorization"
+          - "Content-Type"
+          - "Accept"
+          - "Origin"
+          - "X-Requested-With"
+        accessControlExposeHeaders:
+          - "Content-Disposition"
+        accessControlAllowCredentials: true
+        accessControlMaxAge: 86400
         addVaryHeader: true
+
+    cors-headers:
+      headers:
+        accessControlAllowMethods:
+          - "GET"
+          - "POST"
+          - "PUT"
+          - "DELETE"
+          - "PATCH"
+          - "OPTIONS"
+        accessControlAllowOriginList:
+          - "https://omni-travaux.com"
+        accessControlAllowHeaders:
+          - "Authorization"
+          - "Content-Type"
+          - "Accept"
+          - "Origin"
+          - "X-Requested-With"
+        accessControlExposeHeaders:
+          - "Content-Disposition"
+        accessControlAllowCredentials: true
+        accessControlMaxAge: 86400
+        addVaryHeader: true
+
+    # Kept for backwards compatibility, but not used with subdomain approach
     api-stripprefix:
       stripPrefix:
         prefixes:
@@ -42,10 +74,13 @@ http:
         period: 1m
 
     admin-ip-whitelist:
-      ipWhiteList:
+      ipAllowList:
         sourceRange:
-          - "127.0.0.1/32"
-          - "YOUR_OFFICE_IP/32"  # Replace with your IP
+          - "0.0.0.0/0"  # Allow all IPv4 - protected by monitoring-auth basic auth
+          - "::/0"       # Allow all IPv6 - protected by monitoring-auth basic auth
+          # To restrict to specific IPs, replace above with:
+          # - "YOUR.PUBLIC.IP.HERE/32"
+          # - "5.189.158.222/32"  # VPS IP
 
     compress:
       compress: { }
@@ -53,4 +88,4 @@ http:
     monitoring-auth:
       basicAuth:
         users:
-          - "${MONITORING_AUTH}"  # Generate with: htpasswd -nb user password
+          - "admin:$apr1$l/b.g8AW$GkdBXLo16XHeT4iDSUOGQ0"

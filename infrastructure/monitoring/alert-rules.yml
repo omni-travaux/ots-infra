@@ -1,0 +1,241 @@
+groups:
+  # ===========================================
+  # Infrastructure Alerts
+  # ===========================================
+  - name: infrastructure
+    rules:
+      # Container down
+      - alert: ContainerDown
+        expr: up == 0
+        for: 1m
+        labels:
+          severity: critical
+          service: '{{ $labels.job }}'
+        annotations:
+          summary: 'Container {{ $labels.job }} is down'
+          description: 'Container {{ $labels.instance }} has been down for more than 1 minute.'
+
+      # High CPU usage
+      - alert: HighCpuUsage
+        expr: (rate(process_cpu_seconds_total[5m]) * 100) > 80
+        for: 5m
+        labels:
+          severity: warning
+          service: '{{ $labels.job }}'
+        annotations:
+          summary: 'High CPU usage on {{ $labels.job }}'
+          description: 'CPU usage is above 80% for more than 5 minutes.'
+
+      # High memory usage
+      - alert: HighMemoryUsage
+        expr: (jvm_memory_used_bytes{area="heap"} / jvm_memory_max_bytes{area="heap"}) * 100 > 85
+        for: 5m
+        labels:
+          severity: warning
+          service: '{{ $labels.job }}'
+        annotations:
+          summary: 'High heap memory usage on {{ $labels.job }}'
+          description: 'JVM heap memory usage is above 85% (current: {{ $value | printf "%.1f" }}%).'
+
+      - alert: CriticalMemoryUsage
+        expr: (jvm_memory_used_bytes{area="heap"} / jvm_memory_max_bytes{area="heap"}) * 100 > 95
+        for: 2m
+        labels:
+          severity: critical
+          service: '{{ $labels.job }}'
+        annotations:
+          summary: 'Critical heap memory usage on {{ $labels.job }}'
+          description: 'JVM heap memory usage is above 95% - application may crash!'
+
+  # ===========================================
+  # Application Health Alerts
+  # ===========================================
+  - name: application
+    rules:
+      # Spring Boot health check failed
+      - alert: ApplicationUnhealthy
+        expr: spring_boot_actuator_health_status != 1
+        for: 2m
+        labels:
+          severity: critical
+          service: ots-erp
+        annotations:
+          summary: 'OTS ERP application health check failing'
+          description: 'Spring Boot health endpoint reports unhealthy status.'
+
+      # High error rate (5xx responses)
+      - alert: HighErrorRate
+        expr: |
+          (
+            sum(rate(http_server_requests_seconds_count{status=~"5.."}[5m]))
+            /
+            sum(rate(http_server_requests_seconds_count[5m]))
+          ) * 100 > 5
+        for: 5m
+        labels:
+          severity: warning
+          service: ots-erp
+        annotations:
+          summary: 'High HTTP 5xx error rate'
+          description: 'More than 5% of requests are failing with 5xx errors.'
+
+      - alert: CriticalErrorRate
+        expr: |
+          (
+            sum(rate(http_server_requests_seconds_count{status=~"5.."}[5m]))
+            /
+            sum(rate(http_server_requests_seconds_count[5m]))
+          ) * 100 > 20
+        for: 2m
+        labels:
+          severity: critical
+          service: ots-erp
+        annotations:
+          summary: 'Critical HTTP 5xx error rate'
+          description: 'More than 20% of requests are failing - service may be down!'
+
+      # Slow response times
+      - alert: SlowResponseTime
+        expr: |
+          histogram_quantile(0.95, 
+            sum(rate(http_server_requests_seconds_bucket[5m])) by (le)
+          ) > 2
+        for: 5m
+        labels:
+          severity: warning
+          service: ots-erp
+        annotations:
+          summary: 'Slow API response times'
+          description: '95th percentile response time is above 2 seconds.'
+
+  # ===========================================
+  # Database Alerts
+  # ===========================================
+  - name: database
+    rules:
+      # Database connection pool exhausted
+      - alert: DatabaseConnectionPoolExhausted
+        expr: hikaricp_connections_active / hikaricp_connections_max > 0.9
+        for: 5m
+        labels:
+          severity: warning
+          service: ots-erp
+        annotations:
+          summary: 'Database connection pool nearly exhausted'
+          description: 'More than 90% of database connections are in use.'
+
+      - alert: DatabaseConnectionPoolCritical
+        expr: hikaricp_connections_active / hikaricp_connections_max > 0.95
+        for: 2m
+        labels:
+          severity: critical
+          service: ots-erp
+        annotations:
+          summary: 'Database connection pool critical'
+          description: 'Database connection pool is 95%+ full - queries may fail!'
+
+      # Slow database queries
+      - alert: SlowDatabaseQueries
+        expr: rate(spring_data_repository_invocations_seconds_sum[5m]) / rate(spring_data_repository_invocations_seconds_count[5m]) > 1
+        for: 5m
+        labels:
+          severity: warning
+          service: ots-erp
+        annotations:
+          summary: 'Slow database queries detected'
+          description: 'Average database query time is above 1 second.'
+
+  # ===========================================
+  # Traefik / Load Balancer Alerts
+  # ===========================================
+  - name: traefik
+    rules:
+      # High request latency through Traefik
+      - alert: TraefikHighLatency
+        expr: |
+          histogram_quantile(0.95,
+            sum(rate(traefik_service_request_duration_seconds_bucket[5m])) by (le, service)
+          ) > 3
+        for: 5m
+        labels:
+          severity: warning
+          service: traefik
+        annotations:
+          summary: 'High latency on {{ $labels.service }}'
+          description: 'Traefik reports 95th percentile latency above 3 seconds.'
+
+      # Backend service errors
+      - alert: TraefikBackendErrors
+        expr: |
+          sum(rate(traefik_service_requests_total{code=~"5.."}[5m])) by (service)
+          /
+          sum(rate(traefik_service_requests_total[5m])) by (service) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+          service: traefik
+        annotations:
+          summary: 'Backend errors on {{ $labels.service }}'
+          description: 'More than 10% of requests to {{ $labels.service }} are failing.'
+
+      # Too many open connections
+      - alert: TraefikTooManyConnections
+        expr: traefik_entrypoint_open_connections > 1000
+        for: 5m
+        labels:
+          severity: warning
+          service: traefik
+        annotations:
+          summary: 'High number of open connections'
+          description: 'Traefik has more than 1000 open connections.'
+
+  # ===========================================
+  # Disk Space Alerts
+  # ===========================================
+  - name: storage
+    rules:
+      # Prometheus storage growing too fast (predict based on actual disk space)
+      - alert: PrometheusStorageFilling
+        expr: |
+          (
+            prometheus_tsdb_storage_blocks_bytes > 0
+            and
+            predict_linear(prometheus_tsdb_storage_blocks_bytes[6h], 7 * 24 * 60 * 60) > 10 * 1024 * 1024 * 1024
+          )
+        for: 2h
+        labels:
+          severity: warning
+          service: prometheus
+        annotations:
+          summary: 'Prometheus storage growing rapidly'
+          description: 'Prometheus storage is predicted to exceed 10GB within 7 days. Current size: {{ $value | humanize1024 }}B.'
+
+      # Disk space low on host
+      - alert: HostDiskSpaceLow
+        expr: |
+          (
+            node_filesystem_avail_bytes{mountpoint="/"} 
+            / node_filesystem_size_bytes{mountpoint="/"}
+          ) * 100 < 15
+        for: 10m
+        labels:
+          severity: warning
+          service: infrastructure
+        annotations:
+          summary: 'Host disk space running low'
+          description: 'Less than 15% disk space remaining on root filesystem.'
+
+      # Disk space critical
+      - alert: HostDiskSpaceCritical
+        expr: |
+          (
+            node_filesystem_avail_bytes{mountpoint="/"} 
+            / node_filesystem_size_bytes{mountpoint="/"}
+          ) * 100 < 5
+        for: 5m
+        labels:
+          severity: critical
+          service: infrastructure
+        annotations:
+          summary: 'Host disk space critically low'
+          description: 'Less than 5% disk space remaining - immediate action required!'

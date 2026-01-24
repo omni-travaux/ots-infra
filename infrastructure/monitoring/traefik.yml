@@ -2,10 +2,12 @@ api:
   dashboard: true
   insecure: false
 
-# Security headers middleware
-experimental:
-  plugins:
-    enabled: true
+metrics:
+  prometheus:
+    addEntryPointsLabels: true
+    addRoutersLabels: true
+    addServicesLabels: true
+    entryPoint: metrics
 
 entryPoints:
   web:
@@ -16,18 +18,15 @@ entryPoints:
           to: websecure
           scheme: https
           permanent: true
-      middlewares:
-        - security-headers@file
 
   websecure:
     address: ":443"
     http:
       tls:
         certResolver: letsencrypt
-        options: modern
-      middlewares:
-        - security-headers@file
-        - rate-limit@file
+
+  metrics:
+    address: ":8080"
 
 # TLS Configuration
 tls:
@@ -42,7 +41,7 @@ tls:
 certificatesResolvers:
   letsencrypt:
     acme:
-      email: ${ACME_EMAIL}
+      email: "ots.travaux.contact@gmail.com"
       storage: /letsencrypt/acme.json
       httpChallenge:
         entryPoint: web
@@ -55,8 +54,9 @@ providers:
     exposedByDefault: false
     network: ots-network
     watch: true
+    defaultRule: "Host(`{{ normalize .Name }}`)"
   file:
-    filename: /etc/traefik/dynamic.yml
+    filename: /etc/traefik/dynamic.yaml
     watch: true
 
 log:

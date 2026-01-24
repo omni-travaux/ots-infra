@@ -1,0 +1,446 @@
+#!/bin/bash
+
+################################################################################
+# OTS ERP Production Deployment Script
+# 
+# Supports both manual deployment and GitHub Actions CI/CD
+# Can run as root or with docker permissions
+################################################################################
+
+set -euo pipefail
+
+# Colors for output (disabled in CI)
+if [[ "${CI:-false}" == "true" ]] || [[ ! -t 1 ]]; then
+    RED=''
+    GREEN=''
+    YELLOW=''
+    BLUE=''
+    NC=''
+else
+    RED='\033[0;31m'
+    GREEN='\033[0;32m'
+    YELLOW='\033[1;33m'
+    BLUE='\033[0;34m'
+    NC='\033[0m'
+fi
+
+# Configuration
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(dirname "$(dirname "$SCRIPT_DIR")")"
+INFRASTRUCTURE_DIR="$PROJECT_ROOT/infrastructure"
+COMPOSE_DIR="$INFRASTRUCTURE_DIR/compose"
+BACKEND_DIR="$PROJECT_ROOT/back-end"
+FRONTEND_DIR="$PROJECT_ROOT/front-end"
+ENV_FILE="${ENV_FILE:-$INFRASTRUCTURE_DIR/.env}"
+COMPOSE_FILE="$COMPOSE_DIR/compose.production.yaml"
+
+# CI mode detection
+CI_MODE="${CI:-false}"
+SKIP_PROMPTS="${SKIP_PROMPTS:-$CI_MODE}"
+
+# Logging functions
+log_info() {
+    echo -e "${BLUE}[INFO]${NC} $*"
+}
+
+log_success() {
+    echo -e "${GREEN}[OK]${NC} $*"
+}
+
+log_error() {
+    echo -e "${RED}[ERROR]${NC} $*" >&2
+}
+
+log_warning() {
+    echo -e "${YELLOW}[WARN]${NC} $*"
+}
+
+error_exit() {
+    log_error "$1"
+    exit 1
+}
+
+print_header() {
+    echo ""
+    echo -e "${BLUE}═══════════════════════════════════════════════════════════${NC}"
+    echo -e "${BLUE} $1${NC}"
+    echo -e "${BLUE}═══════════════════════════════════════════════════════════${NC}"
+}
+
+################################################################################
+# PREREQUISITE CHECKS
+################################################################################
+
+check_prerequisites() {
+    print_header "Checking Prerequisites"
+    
+    # Check required commands
+    local required_commands=("docker" "git")
+    for cmd in "${required_commands[@]}"; do
+        if ! command -v "$cmd" &> /dev/null; then
+            error_exit "Required command not found: $cmd"
+        fi
+        log_success "$cmd is installed"
+    done
+    
+    # Check Docker daemon
+    if ! docker info &> /dev/null; then
+        error_exit "Docker daemon is not running or not accessible"
+    fi
+    log_success "Docker daemon is running"
+    
+    # Check docker compose
+    if docker compose version &> /dev/null; then
+        log_success "Docker Compose v2 available"
+    else
+        error_exit "Docker Compose v2 not available"
+    fi
+}
+
+################################################################################
+# ENVIRONMENT SETUP
+################################################################################
+
+setup_environment() {
+    print_header "Setting Up Environment"
+    
+    # Check .env file
+    if [[ ! -f "$ENV_FILE" ]]; then
+        if [[ -f "$INFRASTRUCTURE_DIR/.env.example" ]]; then
+            log_warning ".env not found, copying from .env.example"
+            cp "$INFRASTRUCTURE_DIR/.env.example" "$ENV_FILE"
+            log_warning "Please configure $ENV_FILE before deployment"
+            [[ "$SKIP_PROMPTS" != "true" ]] && exit 1
+        else
+            error_exit ".env file not found at $ENV_FILE"
+        fi
+    fi
+    log_success ".env file found"
+    
+    # Source and validate environment
+    set +u
+    source "$ENV_FILE"
+    set -u
+    
+    # Validate critical variables
+    local required_vars=("POSTGRES_PASSWORD" "MINIO_ROOT_PASSWORD")
+    for var in "${required_vars[@]}"; do
+        if [[ -z "${!var:-}" ]]; then
+            error_exit "Required variable not set: $var"
+        fi
+    done
+    log_success "Environment variables validated"
+    
+    # Create log volumes with correct permissions
+    log_info "Setting up Docker volumes..."
+    
+    local volume_prefix="compose"
+    
+    # App logs volume (Spring user UID 100:101)
+    if ! docker volume inspect "${volume_prefix}_app-logs" &>/dev/null; then
+        docker volume create "${volume_prefix}_app-logs"
+    fi
+    docker run --rm -v "${volume_prefix}_app-logs:/logs" alpine sh -c "chown -R 100:101 /logs && chmod 755 /logs" 2>/dev/null || true
+    
+    # Traefik logs volume
+    if ! docker volume inspect "${volume_prefix}_traefik-logs" &>/dev/null; then
+        docker volume create "${volume_prefix}_traefik-logs"
+    fi
+    docker run --rm -v "${volume_prefix}_traefik-logs:/logs" alpine sh -c "chmod 755 /logs" 2>/dev/null || true
+    
+    log_success "Docker volumes ready"
+}
+
+################################################################################
+# BUILD IMAGES
+################################################################################
+
+build_backend() {
+    print_header "Building Backend"
+    
+    cd "$BACKEND_DIR"
+    
+    log_info "Building backend Docker image..."
+    docker build -t ots-erp-backend:latest .
+    
+    log_success "Backend image built: ots-erp-backend:latest"
+}
+
+build_frontend() {
+    print_header "Building Frontend"
+    
+    cd "$FRONTEND_DIR"
+    
+    log_info "Building frontend Docker image..."
+    docker build -t ots-erp-frontend:latest .
+    
+    log_success "Frontend image built: ots-erp-frontend:latest"
+}
+
+################################################################################
+# DEPLOYMENT
+################################################################################
+
+deploy() {
+    print_header "Deploying Services"
+    
+    cd "$COMPOSE_DIR"
+    
+    # Copy .env to compose directory if not there
+    if [[ ! -f "$COMPOSE_DIR/.env" ]] && [[ -f "$ENV_FILE" ]]; then
+        cp "$ENV_FILE" "$COMPOSE_DIR/.env"
+    fi
+    
+    log_info "Pulling latest base images..."
+    docker compose -f compose.production.yaml pull --ignore-pull-failures 2>/dev/null || true
+    
+    log_info "Starting services..."
+    docker compose -f compose.production.yaml up -d --remove-orphans
+    
+    log_success "Services deployed"
+}
+
+################################################################################
+# HEALTH CHECKS
+################################################################################
+
+health_checks() {
+    print_header "Running Health Checks"
+    
+    local max_attempts=30
+    local wait_seconds=10
+    
+    log_info "Waiting for services to be healthy..."
+    
+    cd "$COMPOSE_DIR"
+    
+    for ((i=1; i<=max_attempts; i++)); do
+        local healthy=0
+        local total=0
+        
+        while IFS= read -r line; do
+            total=$((total + 1))
+            if echo "$line" | grep -q "healthy"; then
+                healthy=$((healthy + 1))
+            fi
+        done < <(docker compose -f compose.production.yaml ps --format "{{.Status}}" 2>/dev/null || echo "")
+        
+        if [[ $total -gt 0 ]] && [[ $healthy -ge $((total - 2)) ]]; then
+            log_success "Services are healthy: $healthy/$total"
+            return 0
+        fi
+        
+        log_info "Health check $i/$max_attempts: $healthy/$total services healthy..."
+        sleep $wait_seconds
+    done
+    
+    log_warning "Some services may not be healthy. Check with: docker compose ps"
+    docker compose -f compose.production.yaml ps
+    return 1
+}
+
+################################################################################
+# STATUS & LOGS
+################################################################################
+
+show_status() {
+    cd "$COMPOSE_DIR"
+    docker compose -f compose.production.yaml ps
+}
+
+show_logs() {
+    cd "$COMPOSE_DIR"
+    local service="${1:-}"
+    if [[ -n "$service" ]]; then
+        docker compose -f compose.production.yaml logs -f "$service"
+    else
+        docker compose -f compose.production.yaml logs -f --tail=100
+    fi
+}
+
+################################################################################
+# RESTART SERVICES
+################################################################################
+
+restart_service() {
+    local service="${1:-}"
+    cd "$COMPOSE_DIR"
+    
+    if [[ -z "$service" ]]; then
+        log_info "Restarting all services..."
+        docker compose -f compose.production.yaml restart
+    else
+        log_info "Restarting $service..."
+        docker compose -f compose.production.yaml restart "$service"
+    fi
+    log_success "Restart complete"
+}
+
+################################################################################
+# CLEAN / RESET
+################################################################################
+
+clean_all() {
+    print_header "Clean Deployment"
+    
+    if [[ "$SKIP_PROMPTS" != "true" ]]; then
+        log_warning "This will remove ALL containers and volumes!"
+        read -p "Are you sure? (yes/no): " confirm
+        [[ "$confirm" != "yes" ]] && { log_info "Cancelled."; exit 0; }
+    fi
+    
+    cd "$COMPOSE_DIR"
+    
+    log_info "Stopping all services..."
+    docker compose -f compose.production.yaml down -v --remove-orphans 2>/dev/null || true
+    
+    log_info "Removing volumes..."
+    docker volume rm compose_app-logs compose_traefik-logs 2>/dev/null || true
+    
+    log_success "Clean complete"
+}
+
+reset_logs() {
+    print_header "Resetting Log Volumes"
+    
+    cd "$COMPOSE_DIR"
+    
+    log_info "Stopping services that use logs..."
+    docker compose -f compose.production.yaml stop ots-erp-back traefik promtail 2>/dev/null || true
+    
+    log_info "Recreating log volumes..."
+    docker volume rm compose_app-logs compose_traefik-logs 2>/dev/null || true
+    docker volume create compose_app-logs
+    docker volume create compose_traefik-logs
+    docker run --rm -v compose_app-logs:/logs alpine sh -c "chown -R 100:101 /logs && chmod 755 /logs"
+    docker run --rm -v compose_traefik-logs:/logs alpine sh -c "chmod 755 /logs"
+    
+    log_info "Starting services..."
+    docker compose -f compose.production.yaml up -d ots-erp-back traefik promtail
+    
+    log_success "Log volumes reset"
+}
+
+################################################################################
+# UPDATE (PULL & REBUILD)
+################################################################################
+
+update_deploy() {
+    print_header "Update Deployment"
+    
+    cd "$PROJECT_ROOT"
+    
+    log_info "Pulling latest code..."
+    git pull origin "$(git rev-parse --abbrev-ref HEAD)"
+    
+    build_backend
+    build_frontend
+    deploy
+    health_checks
+    
+    log_success "Update complete"
+}
+
+################################################################################
+# MAIN
+################################################################################
+
+full_deploy() {
+    check_prerequisites
+    setup_environment
+    build_backend
+    build_frontend
+    deploy
+    health_checks
+    
+    print_header "Deployment Complete"
+    log_success "OTS ERP is now running!"
+    echo ""
+    log_info "Access URLs (configure DNS to point to this server):"
+    log_info "  Frontend:    https://\${DOMAIN}"
+    log_info "  API:         https://api.\${DOMAIN}"
+    log_info "  Grafana:     https://grafana.\${DOMAIN}"
+    log_info "  Prometheus:  https://prometheus.\${DOMAIN}"
+    log_info "  Traefik:     https://traefik.\${DOMAIN}"
+    echo ""
+    log_info "Commands:"
+    log_info "  $0 status     - Check service status"
+    log_info "  $0 logs       - View logs"
+    log_info "  $0 restart    - Restart services"
+}
+
+show_help() {
+    cat << EOF
+OTS ERP Production Deployment Script
+
+Usage: $0 [command] [options]
+
+Commands:
+  (none)          Full deployment (build + deploy + health check)
+  update          Pull latest code, rebuild, and redeploy
+  deploy-only     Deploy without rebuilding images
+  build           Build images only (no deploy)
+  restart [svc]   Restart all services or specific service
+  status          Show status of all services
+  logs [svc]      Show logs (optionally for specific service)
+  health          Run health checks
+  clean           Remove all containers and volumes
+  reset-logs      Reset log volumes with correct permissions
+  help            Show this help message
+
+Environment Variables:
+  CI=true         Run in CI mode (no prompts, no colors)
+  SKIP_PROMPTS=true  Skip confirmation prompts
+  ENV_FILE=path   Path to .env file (default: infrastructure/.env)
+
+Examples:
+  $0                    # Full deployment
+  $0 update             # Pull, rebuild, redeploy
+  $0 restart ots-erp-back  # Restart backend only
+  $0 logs ots-erp-back  # View backend logs
+  CI=true $0            # CI mode deployment
+EOF
+}
+
+# Parse command line arguments
+case "${1:-}" in
+    -h|--help|help)
+        show_help
+        ;;
+    update)
+        update_deploy
+        ;;
+    deploy-only)
+        check_prerequisites
+        setup_environment
+        deploy
+        health_checks
+        ;;
+    build)
+        check_prerequisites
+        build_backend
+        build_frontend
+        log_success "Build complete"
+        ;;
+    restart)
+        restart_service "${2:-}"
+        ;;
+    status)
+        show_status
+        ;;
+    logs)
+        show_logs "${2:-}"
+        ;;
+    health)
+        health_checks
+        ;;
+    clean)
+        clean_all
+        ;;
+    reset-logs)
+        reset_logs
+        ;;
+    *)
+        full_deploy
+        ;;
+esac
