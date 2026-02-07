@@ -42,8 +42,11 @@ services:
       - 'POSTGRES_PASSWORD=${POSTGRES_PASSWORD}'
       - 'POSTGRES_USER=${POSTGRES_USER}'
       - 'POSTGRES_INITDB_ARGS=--encoding=UTF-8 --lc-collate=C --lc-ctype=C'
+      - 'KC_DB_USERNAME=${KC_DB_USERNAME}'
+      - 'KC_DB_PASSWORD=${KC_DB_PASSWORD}'
     volumes:
       - 'postgres-data:/var/lib/postgresql/data'
+      - '../postgres/init-keycloak.sh:/docker-entrypoint-initdb.d/init-keycloak.sh:ro'
     networks:
       - ots-network
     security_opt:
@@ -62,6 +65,64 @@ services:
       timeout: 5s
       retries: 5
       start_period: 10s
+
+  keycloak:
+    image: 'quay.io/keycloak/keycloak:26.2.5'
+    container_name: keycloak
+    restart: unless-stopped
+    command: start --import-realm
+    environment:
+      - 'KC_DB=postgres'
+      - 'KC_DB_URL=jdbc:postgresql://postgres:5432/keycloak'
+      - 'KC_DB_USERNAME=${KC_DB_USERNAME}'
+      - 'KC_DB_PASSWORD=${KC_DB_PASSWORD}'
+      - 'KC_BOOTSTRAP_ADMIN_USERNAME=${KEYCLOAK_ADMIN}'
+      - 'KC_BOOTSTRAP_ADMIN_PASSWORD=${KEYCLOAK_ADMIN_PASSWORD}'
+      - 'KC_PROXY_HEADERS=xforwarded'
+      - 'KC_HOSTNAME=auth.${DOMAIN}'
+      - 'KC_HOSTNAME_STRICT=true'
+      - 'KC_HTTP_ENABLED=true'
+      - 'KC_HEALTH_ENABLED=true'
+      - 'KC_METRICS_ENABLED=true'
+      - 'KC_LOG_LEVEL=INFO'
+      - 'KC_LOG_CONSOLE_FORMAT=%d{yyyy-MM-dd HH:mm:ss,SSS} %-5p [%c] %s%e%n'
+      - 'KC_FEATURES=token-exchange,admin-fine-grained-authz'
+      - 'DOMAIN=${DOMAIN}'
+      # SMTP configuration (for password reset emails)
+      - 'SMTP_HOST=${SMTP_HOST}'
+      - 'SMTP_PORT=${SMTP_PORT}'
+      - 'SMTP_USER=${SMTP_USER}'
+      - 'SMTP_PASSWORD=${SMTP_PASSWORD}'
+      - 'SMTP_FROM=${SMTP_FROM}'
+      - 'SMTP_FROM_NAME=${SMTP_FROM_NAME}'
+    volumes:
+      - '../keycloak/realm-production.json:/opt/keycloak/data/import/realm-production.json:ro'
+    networks:
+      - ots-network
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000;echo -e 'GET /health/ready HTTP/1.1\r\nhost: localhost\r\nConnection: close\r\n\r\n' >&3;if [ $? -eq 0 ]; then echo 'Healthcheck Successful';exit 0;else echo 'Healthcheck Failed';exit 1;fi;" ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+    labels:
+      - "traefik.enable=true"
+      # Main Keycloak router
+      - "traefik.http.routers.keycloak.rule=Host(`auth.${DOMAIN}`)"
+      - "traefik.http.routers.keycloak.entrypoints=websecure"
+      - "traefik.http.routers.keycloak.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.keycloak.middlewares=security-headers@file"
+      - "traefik.http.services.keycloak.loadbalancer.server.port=8080"
+      # Sticky sessions for cluster support (optional)
+      - "traefik.http.services.keycloak.loadbalancer.sticky.cookie=true"
+      - "traefik.http.services.keycloak.loadbalancer.sticky.cookie.name=KC_ROUTE"
+      - "traefik.http.services.keycloak.loadbalancer.sticky.cookie.secure=true"
+      - "traefik.http.services.keycloak.loadbalancer.sticky.cookie.httpOnly=true"
 
   pgadmin:
     image: dpage/pgadmin4:8.5
@@ -157,6 +218,7 @@ services:
       - 'MINIO_SECRET_KEY=${MINIO_ROOT_PASSWORD}'
       - 'MINIO_BUCKET_NAME=${MINIO_BUCKET_NAME}'
       - 'DOMAIN=${DOMAIN}'
+      - 'SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI=https://auth.${DOMAIN}/realms/ots-erp'
       - 'SERVER_PORT=8080'
       - 'MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE=health,info,prometheus'
       - 'MANAGEMENT_ENDPOINT_HEALTH_SHOW_DETAILS=when_authorized'
@@ -173,6 +235,8 @@ services:
       postgres:
         condition: service_healthy
       minio:
+        condition: service_healthy
+      keycloak:
         condition: service_healthy
     healthcheck:
       test: [ "CMD-SHELL", "curl -f http://localhost:8080/actuator/health || exit 1" ]
