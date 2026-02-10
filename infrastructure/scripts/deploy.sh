@@ -171,8 +171,20 @@ build_frontend() {
     
     cd "$FRONTEND_DIR"
     
-    log_info "Building frontend Docker image..."
-    docker build -t ots-erp-frontend:latest .
+    # Source environment variables for build args
+    set +u
+    source "$ENV_FILE"
+    set -u
+    
+    log_info "Building frontend Docker image with OIDC configuration..."
+    docker build \
+        --build-arg VITE_OIDC_AUTHORITY="https://auth.${DOMAIN}/realms/ots-erp" \
+        --build-arg VITE_OIDC_CLIENT_ID="${VITE_OIDC_CLIENT_ID:-ots-frontend}" \
+        --build-arg VITE_OIDC_REDIRECT_URI="https://${DOMAIN}/callback" \
+        --build-arg VITE_OIDC_POST_LOGOUT_REDIRECT_URI="https://${DOMAIN}" \
+        --build-arg VITE_APP_TITLE="${VITE_APP_TITLE:-OTS ERP}" \
+        --build-arg VITE_APP_VERSION="${VITE_APP_VERSION:-1.0.0}" \
+        -t ots-erp-frontend:latest .
     
     log_success "Frontend image built: ots-erp-frontend:latest"
 }

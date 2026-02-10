@@ -210,15 +210,14 @@ services:
       - 'SPRING_DATASOURCE_URL=jdbc:postgresql://postgres:5432/${POSTGRES_DB}'
       - 'SPRING_DATASOURCE_USERNAME=${POSTGRES_USER}'
       - 'SPRING_DATASOURCE_PASSWORD=${POSTGRES_PASSWORD}'
-      - 'SPRING_BOOT_ADMIN_CLIENT_URL=http://spring-boot-admin:8181'
-      - 'SPRING_BOOT_ADMIN_URL=http://spring-boot-admin:8181'
       - 'SERVER_URL=http://ots-erp-backend:8080'
-      - 'MINIO_URL=http://minio:9000'
+      - 'MINIO_URL=https://minio.${DOMAIN}'
       - 'MINIO_ACCESS_KEY=${MINIO_ROOT_USER}'
       - 'MINIO_SECRET_KEY=${MINIO_ROOT_PASSWORD}'
       - 'MINIO_BUCKET_NAME=${MINIO_BUCKET_NAME}'
       - 'DOMAIN=${DOMAIN}'
-      - 'SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI=https://auth.${DOMAIN}/realms/ots-erp'
+      - 'OIDC_ISSUER_URI=https://auth.${DOMAIN}/realms/ots-erp'
+      - 'OIDC_JWK_SET_URI=https://auth.${DOMAIN}/realms/ots-erp/protocol/openid-connect/certs'
       - 'SERVER_PORT=8080'
       - 'MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE=health,info,prometheus'
       - 'MANAGEMENT_ENDPOINT_HEALTH_SHOW_DETAILS=when_authorized'
@@ -277,34 +276,6 @@ services:
       - "traefik.http.routers.frontend.middlewares=security-headers@file,compress@file"
       - "traefik.http.services.frontend.loadbalancer.server.port=80"
       - "traefik.http.routers.frontend.priority=1"
-
-  spring-boot-admin:
-    image: 'codecentric/spring-boot-admin:3.3.3'
-    container_name: spring-boot-admin
-    restart: unless-stopped
-    environment:
-      - 'SPRING_BOOT_ADMIN_TITLE=OTS ERP Monitor - Production'
-      - 'SPRING_SECURITY_USER_NAME=${ADMIN_USER}'
-      - 'SPRING_SECURITY_USER_PASSWORD=${ADMIN_PASSWORD}'
-      # Tell Spring Boot Admin it's behind a reverse proxy with HTTPS
-      - 'SERVER_FORWARD_HEADERS_STRATEGY=NATIVE'
-      - 'SERVER_USE_FORWARD_HEADERS=true'
-    networks:
-      - ots-network
-    security_opt:
-      - no-new-privileges:true
-    healthcheck:
-      test: [ "CMD-SHELL", "curl -f http://localhost:8181/actuator/health || exit 1" ]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.routers.spring-boot-admin.rule=Host(`admin.${DOMAIN}`)"
-      - "traefik.http.routers.spring-boot-admin.entrypoints=websecure"
-      - "traefik.http.routers.spring-boot-admin.tls.certresolver=letsencrypt"
-      - "traefik.http.routers.spring-boot-admin.middlewares=security-headers@file,admin-ip-whitelist@file"
-      - "traefik.http.services.spring-boot-admin.loadbalancer.server.port=8181"
 
   prometheus:
     image: 'prom/prometheus:v3.7.3'
