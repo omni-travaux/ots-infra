@@ -79,6 +79,34 @@ scrape_configs:
         target_label: '__tmp_container'
     pipeline_stages:
       - docker: {}
+      # Parse JSON access logs from traefik container
+      - match:
+          selector: '{container="traefik"}'
+          stages:
+            - json:
+                expressions:
+                  request_method: RequestMethod
+                  request_path: RequestPath
+                  status: DownstreamStatus
+                  duration: Duration
+                  client_host: ClientHost
+            - labels:
+                request_method:
+                status:
+
+      # Parse Keycloak text logs (format: "2024-01-15 10:30:45,123 INFO  [logger] message")
+      - match:
+          selector: '{container="keycloak"}'
+          stages:
+            - regex:
+                expression: '^(?P<timestamp>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3}) (?P<level>\w+)\s+\[(?P<logger>[^\]]+)\] (?P<message>.*)$'
+            - labels:
+                level:
+                logger:
+            - timestamp:
+                source: timestamp
+                format: '2006-01-02 15:04:05,000'
+
       # Parse JSON logs from backend container
       - match:
           selector: '{container="ots-erp-backend"}'
@@ -102,21 +130,4 @@ scrape_configs:
             - output:
                 source: message
 
-  # Scrape Traefik access logs
-  - job_name: traefik-logs
-    static_configs:
-      - targets:
-          - traefik
-        labels:
-          job: traefik
-          application: traefik
-          environment: production
-          __path__: /var/log/traefik/*.log
-    pipeline_stages:
-      - json:
-          expressions:
-            request_method: RequestMethod
-            request_path: RequestPath
-            status: DownstreamStatus
-            duration: Duration
-            client_host: ClientHost
+  # Traefik logs are captured via the docker-containers job above (stdout/stderr)

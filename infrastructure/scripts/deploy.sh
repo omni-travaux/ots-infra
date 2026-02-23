@@ -141,13 +141,7 @@ setup_environment() {
         docker volume create "${volume_prefix}_app-logs"
     fi
     docker run --rm -v "${volume_prefix}_app-logs:/logs" alpine sh -c "chown -R 100:101 /logs && chmod 755 /logs" 2>/dev/null || true
-    
-    # Traefik logs volume
-    if ! docker volume inspect "${volume_prefix}_traefik-logs" &>/dev/null; then
-        docker volume create "${volume_prefix}_traefik-logs"
-    fi
-    docker run --rm -v "${volume_prefix}_traefik-logs:/logs" alpine sh -c "chmod 755 /logs" 2>/dev/null || true
-    
+
     log_success "Docker volumes ready"
 }
 
@@ -326,28 +320,26 @@ clean_all() {
     docker compose -f compose.production.yaml down -v --remove-orphans 2>/dev/null || true
     
     log_info "Removing volumes..."
-    docker volume rm compose_app-logs compose_traefik-logs 2>/dev/null || true
+    docker volume rm compose_app-logs 2>/dev/null || true
     
     log_success "Clean complete"
 }
 
 reset_logs() {
     print_header "Resetting Log Volumes"
-    
+
     cd "$COMPOSE_DIR"
-    
+
     log_info "Stopping services that use logs..."
-    docker compose -f compose.production.yaml stop ots-erp-back traefik promtail 2>/dev/null || true
-    
+    docker compose -f compose.production.yaml stop ots-erp-back promtail 2>/dev/null || true
+
     log_info "Recreating log volumes..."
-    docker volume rm compose_app-logs compose_traefik-logs 2>/dev/null || true
+    docker volume rm compose_app-logs 2>/dev/null || true
     docker volume create compose_app-logs
-    docker volume create compose_traefik-logs
     docker run --rm -v compose_app-logs:/logs alpine sh -c "chown -R 100:101 /logs && chmod 755 /logs"
-    docker run --rm -v compose_traefik-logs:/logs alpine sh -c "chmod 755 /logs"
-    
+
     log_info "Starting services..."
-    docker compose -f compose.production.yaml up -d ots-erp-back traefik promtail
+    docker compose -f compose.production.yaml up -d ots-erp-back promtail
     
     log_success "Log volumes reset"
 }

@@ -2,7 +2,6 @@ http:
   middlewares:
     security-headers:
       headers:
-        frameDeny: true
         sslRedirect: true
         browserXssFilter: true
         contentTypeNosniff: true
@@ -10,7 +9,6 @@ http:
         stsIncludeSubdomains: true
         stsPreload: true
         stsSeconds: 31536000
-        customFrameOptionsValue: "SAMEORIGIN"
         customResponseHeaders:
           X-Robots-Tag: "none,noarchive,nosnippet,notranslate,noimageindex"
           server: ""
@@ -21,29 +19,6 @@ http:
           X-XSS-Protection: "1; mode=block"
           Referrer-Policy: "strict-origin-when-cross-origin"
           Permissions-Policy: "geolocation=(), microphone=(), camera=(), payment=(), usb=(), magnetometer=(), gyroscope=(), accelerometer=()"
-    api-cors:
-      headers:
-        accessControlAllowMethods:
-          - "GET"
-          - "POST"
-          - "PUT"
-          - "DELETE"
-          - "PATCH"
-          - "OPTIONS"
-        accessControlAllowOriginList:
-          - "https://omni-travaux.com"
-        accessControlAllowHeaders:
-          - "Authorization"
-          - "Content-Type"
-          - "Accept"
-          - "Origin"
-          - "X-Requested-With"
-        accessControlExposeHeaders:
-          - "Content-Disposition"
-        accessControlAllowCredentials: true
-        accessControlMaxAge: 86400
-        addVaryHeader: true
-
     cors-headers:
       headers:
         accessControlAllowMethods:
@@ -67,12 +42,6 @@ http:
         accessControlMaxAge: 86400
         addVaryHeader: true
 
-    # Kept for backwards compatibility, but not used with subdomain approach
-    api-stripprefix:
-      stripPrefix:
-        prefixes:
-          - "/api"
-
     rate-limit:
       rateLimit:
         average: 100
@@ -82,8 +51,8 @@ http:
     admin-ip-whitelist:
       ipAllowList:
         sourceRange:
-          - "0.0.0.0/0"  # Allow all IPv4 - protected by monitoring-auth basic auth
-          - "::/0"       # Allow all IPv6 - protected by monitoring-auth basic auth
+          - "0.0.0.0/0"  # Allow all IPv4
+          - "::/0"       # Allow all IPv6
           # To restrict to specific IPs, replace above with:
           # - "YOUR.PUBLIC.IP.HERE/32"
           # - "5.189.158.222/32"  # VPS IP
@@ -91,7 +60,37 @@ http:
     compress:
       compress: { }
 
-    monitoring-auth:
-      basicAuth:
-        users:
-          - "admin:$apr1$l/b.g8AW$GkdBXLo16XHeT4iDSUOGQ0"
+    # For apps that use iframes internally (pgAdmin, etc.)
+    security-headers-sameorigin:
+      headers:
+        sslRedirect: true
+        browserXssFilter: true
+        contentTypeNosniff: true
+        forceSTSHeader: true
+        stsIncludeSubdomains: true
+        stsPreload: true
+        stsSeconds: 31536000
+        customResponseHeaders:
+          X-Robots-Tag: "none,noarchive,nosnippet,notranslate,noimageindex"
+          server: ""
+          X-Powered-By: ""
+          X-AspNet-Version: ""
+          X-Frame-Options: "SAMEORIGIN"
+          X-Content-Type-Options: "nosniff"
+          X-XSS-Protection: "1; mode=block"
+          Referrer-Policy: "strict-origin-when-cross-origin"
+          Permissions-Policy: "geolocation=(), microphone=(), camera=(), payment=(), usb=(), magnetometer=(), gyroscope=(), accelerometer=()"
+
+    oidc-auth:
+      plugin:
+        traefik-oidc-auth:
+          Secret: "${OIDC_SESSION_SECRET}"
+          Provider:
+            Url: "${OIDC_PROVIDER_URL}"
+            ClientId: "${OIDC_CLIENT_ID}"
+            ClientSecret: "${OIDC_CLIENT_SECRET}"
+            UsePkce: true
+          Scopes:
+            - openid
+            - profile
+            - email
