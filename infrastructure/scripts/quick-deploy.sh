@@ -33,7 +33,7 @@ echo "╚═══════════════════════�
 echo -e "${NC}"
 
 # Check if .env exists
-ENV_FILE="$PROJECT_ROOT/infrastructure/.env"
+ENV_FILE="$PROJECT_ROOT/infrastructure/compose/.env"
 if [[ ! -f "$ENV_FILE" ]]; then
     echo -e "${RED}Error: .env file not found at $ENV_FILE${NC}"
     echo -e "${YELLOW}Please create .env file first with required configuration${NC}"
