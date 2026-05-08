@@ -5,6 +5,7 @@ services:
     restart: unless-stopped
     command:
       - "--configFile=/etc/traefik/traefik.yml"
+      - "--certificatesResolvers.letsencrypt.acme.email=${ACME_EMAIL}"
     ports:
       - "80:80"
       - "443:443"
@@ -197,7 +198,7 @@ services:
       - "traefik.http.routers.minio-console.rule=Host(`minio-console.${DOMAIN}`)"
       - "traefik.http.routers.minio-console.entrypoints=websecure"
       - "traefik.http.routers.minio-console.tls.certresolver=letsencrypt"
-      - "traefik.http.routers.minio-console.middlewares=security-headers@file,admin-ip-whitelist@file"
+      - "traefik.http.routers.minio-console.middlewares=oidc-auth@file,security-headers@file"
       - "traefik.http.routers.minio-console.service=minio-console"
       - "traefik.http.services.minio-console.loadbalancer.server.port=9001"
 
@@ -286,6 +287,42 @@ services:
       - "traefik.http.routers.frontend.middlewares=security-headers@file,compress@file"
       - "traefik.http.services.frontend.loadbalancer.server.port=80"
       - "traefik.http.routers.frontend.priority=1"
+
+  node-exporter:
+    image: 'prom/node-exporter:v1.9.1'
+    container_name: node-exporter
+    restart: unless-stopped
+    volumes:
+      - '/proc:/host/proc:ro'
+      - '/sys:/host/sys:ro'
+      - '/:/rootfs:ro'
+    command:
+      - '--path.procfs=/host/proc'
+      - '--path.sysfs=/host/sys'
+      - '--path.rootfs=/rootfs'
+      - '--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)'
+    networks:
+      - ots-network
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+  postgres-exporter:
+    image: 'prometheuscommunity/postgres-exporter:v0.16.0'
+    container_name: postgres-exporter
+    restart: unless-stopped
+    environment:
+      - 'DATA_SOURCE_NAME=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?sslmode=disable'
+    networks:
+      - ots-network
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    depends_on:
+      postgres:
+        condition: service_healthy
 
   prometheus:
     image: 'prom/prometheus:v3.7.3'

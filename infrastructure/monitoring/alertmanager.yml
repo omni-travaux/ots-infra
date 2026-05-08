@@ -1,33 +1,20 @@
 global:
   resolve_timeout: 5m
 
-# Route tree
 route:
-  # Default receiver
   receiver: 'telegram-notifications'
-  
-  # Group alerts by these labels
   group_by: ['alertname', 'severity', 'service']
-  
-  # Wait before sending first notification
   group_wait: 30s
-  
-  # Wait before sending updated notifications
   group_interval: 5m
-  
-  # Repeat interval for unresolved alerts
   repeat_interval: 4h
 
-  # Child routes for different severity levels
   routes:
-    # Critical alerts - immediate notification
     - match:
         severity: critical
       receiver: 'telegram-critical'
       group_wait: 10s
       repeat_interval: 1h
 
-    # Warning alerts
     - match:
         severity: warning
       receiver: 'telegram-notifications'
@@ -42,17 +29,16 @@ receivers:
         send_resolved: true
         message: |
           {{ if eq .Status "firing" }}🔥 <b>ALERT FIRING</b>{{ else }}✅ <b>RESOLVED</b>{{ end }}
-          
+
           <b>Alert:</b> {{ .CommonLabels.alertname }}
           <b>Severity:</b> {{ .CommonLabels.severity }}
           <b>Service:</b> {{ .CommonLabels.service }}
-          
+
           {{ range .Alerts }}
           <b>Summary:</b> {{ .Annotations.summary }}
-          <b>Description:</b> {{ .Annotations.description }}
+          <b>Details:</b> {{ .Annotations.description }}
+          <b>Since:</b> {{ .StartsAt.Format "02/01/2006 15:04:05" }}
           {{ end }}
-          
-          <b>Time:</b> {{ .CommonAnnotations.startsAt }}
 
   - name: 'telegram-critical'
     telegram_configs:
@@ -62,18 +48,18 @@ receivers:
         send_resolved: true
         message: |
           {{ if eq .Status "firing" }}🚨🚨🚨 <b>CRITICAL ALERT</b> 🚨🚨🚨{{ else }}✅ <b>RESOLVED</b>{{ end }}
-          
+
           <b>Alert:</b> {{ .CommonLabels.alertname }}
           <b>Service:</b> {{ .CommonLabels.service }}
-          
+
           {{ range .Alerts }}
           <b>Summary:</b> {{ .Annotations.summary }}
-          <b>Description:</b> {{ .Annotations.description }}
+          <b>Details:</b> {{ .Annotations.description }}
+          <b>Since:</b> {{ .StartsAt.Format "02/01/2006 15:04:05" }}
           {{ end }}
-          
-          ⚠️ <b>Immediate attention required!</b>
 
-# Inhibition rules
+          ⚠️ <b>Immediate action required!</b>
+
 inhibit_rules:
   - source_match:
       severity: 'critical'

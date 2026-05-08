@@ -4,7 +4,6 @@ groups:
   # ===========================================
   - name: infrastructure
     rules:
-      # Container down
       - alert: ContainerDown
         expr: up == 0
         for: 1m
@@ -12,47 +11,139 @@ groups:
           severity: critical
           service: '{{ $labels.job }}'
         annotations:
-          summary: 'Container {{ $labels.job }} is down'
-          description: 'Container {{ $labels.instance }} has been down for more than 1 minute.'
+          summary: 'Service {{ $labels.job }} is down'
+          description: '{{ $labels.instance }} has been unreachable for more than 1 minute.'
 
-      # High CPU usage
       - alert: HighCpuUsage
-        expr: (rate(process_cpu_seconds_total[5m]) * 100) > 80
+        expr: (1 - avg by(instance) (rate(node_cpu_seconds_total{mode="idle"}[5m]))) * 100 > 80
         for: 5m
         labels:
           severity: warning
-          service: '{{ $labels.job }}'
+          service: infrastructure
         annotations:
-          summary: 'High CPU usage on {{ $labels.job }}'
-          description: 'CPU usage is above 80% for more than 5 minutes.'
+          summary: 'High CPU usage on {{ $labels.instance }}'
+          description: 'CPU usage above 80% for 5 minutes (current: {{ $value | printf "%.1f" }}%).'
 
-      # High memory usage
+      - alert: CriticalCpuUsage
+        expr: (1 - avg by(instance) (rate(node_cpu_seconds_total{mode="idle"}[5m]))) * 100 > 95
+        for: 2m
+        labels:
+          severity: critical
+          service: infrastructure
+        annotations:
+          summary: 'Critical CPU usage on {{ $labels.instance }}'
+          description: 'CPU usage above 95% — server overloaded (current: {{ $value | printf "%.1f" }}%).'
+
       - alert: HighMemoryUsage
-        expr: (jvm_memory_used_bytes{area="heap"} / jvm_memory_max_bytes{area="heap"}) * 100 > 85
+        expr: (1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) * 100 > 85
         for: 5m
         labels:
           severity: warning
-          service: '{{ $labels.job }}'
+          service: infrastructure
         annotations:
-          summary: 'High heap memory usage on {{ $labels.job }}'
-          description: 'JVM heap memory usage is above 85% (current: {{ $value | printf "%.1f" }}%).'
+          summary: 'High memory usage on {{ $labels.instance }}'
+          description: 'Memory usage above 85% (current: {{ $value | printf "%.1f" }}%).'
 
       - alert: CriticalMemoryUsage
+        expr: (1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) * 100 > 95
+        for: 2m
+        labels:
+          severity: critical
+          service: infrastructure
+        annotations:
+          summary: 'Critical memory usage on {{ $labels.instance }}'
+          description: 'Less than 5% memory available — crash risk imminent!'
+
+      - alert: HostDiskSpaceLow
+        expr: (node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"}) * 100 < 15
+        for: 10m
+        labels:
+          severity: warning
+          service: infrastructure
+        annotations:
+          summary: 'Low disk space on {{ $labels.instance }}'
+          description: 'Less than 15% disk space remaining (current: {{ $value | printf "%.1f" }}%).'
+
+      - alert: HostDiskSpaceCritical
+        expr: (node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"}) * 100 < 5
+        for: 5m
+        labels:
+          severity: critical
+          service: infrastructure
+        annotations:
+          summary: 'Critical disk space on {{ $labels.instance }}'
+          description: 'Less than 5% disk space remaining — immediate action required!'
+
+      - alert: HostDiskFilling
+        expr: predict_linear(node_filesystem_avail_bytes{mountpoint="/"}[6h], 24 * 3600) < 0
+        for: 1h
+        labels:
+          severity: warning
+          service: infrastructure
+        annotations:
+          summary: 'Disk will be full in less than 24h on {{ $labels.instance }}'
+          description: 'At the current fill rate, the disk will be full within 24 hours.'
+
+      - alert: HighNetworkErrors
+        expr: rate(node_network_receive_errs_total[5m]) + rate(node_network_transmit_errs_total[5m]) > 10
+        for: 5m
+        labels:
+          severity: warning
+          service: infrastructure
+        annotations:
+          summary: 'High network errors on {{ $labels.instance }}'
+          description: 'More than 10 network errors/s on {{ $labels.device }}.'
+
+  # ===========================================
+  # JVM Alerts
+  # ===========================================
+  - name: jvm
+    rules:
+      - alert: JvmHeapWarning
+        expr: (jvm_memory_used_bytes{area="heap"} / jvm_memory_max_bytes{area="heap"}) * 100 > 80
+        for: 5m
+        labels:
+          severity: warning
+          service: ots-erp
+        annotations:
+          summary: 'High JVM heap usage'
+          description: 'JVM heap usage above 80% (current: {{ $value | printf "%.1f" }}%).'
+
+      - alert: JvmHeapCritical
         expr: (jvm_memory_used_bytes{area="heap"} / jvm_memory_max_bytes{area="heap"}) * 100 > 95
         for: 2m
         labels:
           severity: critical
-          service: '{{ $labels.job }}'
+          service: ots-erp
         annotations:
-          summary: 'Critical heap memory usage on {{ $labels.job }}'
-          description: 'JVM heap memory usage is above 95% - application may crash!'
+          summary: 'Critical JVM heap — OutOfMemoryError risk'
+          description: 'JVM heap above 95% (current: {{ $value | printf "%.1f" }}%) — crash imminent!'
+
+      - alert: JvmGcPressure
+        expr: rate(jvm_gc_pause_seconds_sum[5m]) / rate(jvm_gc_pause_seconds_count[5m]) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+          service: ots-erp
+        annotations:
+          summary: 'JVM GC pauses too long'
+          description: 'Average GC pause time above 500ms — application may be degraded.'
+
+      - alert: JvmThreadsHigh
+        expr: jvm_threads_live_threads > 300
+        for: 5m
+        labels:
+          severity: warning
+          service: ots-erp
+        annotations:
+          summary: 'High JVM thread count'
+          description: 'Live thread count above 300 (current: {{ $value }}) — possible thread leak.'
 
   # ===========================================
-  # Application Health Alerts
+  # Application HTTP Alerts
   # ===========================================
   - name: application
     rules:
-      # Spring Boot health check failed
       - alert: ApplicationUnhealthy
         expr: spring_boot_actuator_health_status != 1
         for: 2m
@@ -60,10 +151,9 @@ groups:
           severity: critical
           service: ots-erp
         annotations:
-          summary: 'OTS ERP application health check failing'
-          description: 'Spring Boot health endpoint reports unhealthy status.'
+          summary: 'OTS ERP health check failing'
+          description: 'Spring Boot /actuator/health reports unhealthy status.'
 
-      # High error rate (5xx responses)
       - alert: HighErrorRate
         expr: |
           (
@@ -77,7 +167,7 @@ groups:
           service: ots-erp
         annotations:
           summary: 'High HTTP 5xx error rate'
-          description: 'More than 5% of requests are failing with 5xx errors.'
+          description: 'More than 5% of requests returning 5xx errors (current: {{ $value | printf "%.1f" }}%).'
 
       - alert: CriticalErrorRate
         expr: |
@@ -91,13 +181,12 @@ groups:
           severity: critical
           service: ots-erp
         annotations:
-          summary: 'Critical HTTP 5xx error rate'
-          description: 'More than 20% of requests are failing - service may be down!'
+          summary: 'Critical HTTP error rate — service degraded'
+          description: 'More than 20% of requests failing (current: {{ $value | printf "%.1f" }}%).'
 
-      # Slow response times
       - alert: SlowResponseTime
         expr: |
-          histogram_quantile(0.95, 
+          histogram_quantile(0.95,
             sum(rate(http_server_requests_seconds_bucket[5m])) by (le)
           ) > 2
         for: 5m
@@ -106,23 +195,32 @@ groups:
           service: ots-erp
         annotations:
           summary: 'Slow API response times'
-          description: '95th percentile response time is above 2 seconds.'
+          description: 'p95 response time above 2s (current: {{ $value | printf "%.2f" }}s).'
+
+      - alert: RateLimitHigh
+        expr: sum(rate(http_server_requests_seconds_count{status="429"}[5m])) * 60 > 50
+        for: 5m
+        labels:
+          severity: warning
+          service: ots-erp
+        annotations:
+          summary: 'High rate-limit rejections'
+          description: 'More than 50 requests/min receiving 429 — possible attack or abusive client.'
 
   # ===========================================
   # Database Alerts
   # ===========================================
   - name: database
     rules:
-      # Database connection pool exhausted
-      - alert: DatabaseConnectionPoolExhausted
-        expr: hikaricp_connections_active / hikaricp_connections_max > 0.9
+      - alert: DatabaseConnectionPoolHigh
+        expr: hikaricp_connections_active / hikaricp_connections_max > 0.8
         for: 5m
         labels:
           severity: warning
           service: ots-erp
         annotations:
-          summary: 'Database connection pool nearly exhausted'
-          description: 'More than 90% of database connections are in use.'
+          summary: 'DB connection pool at 80%'
+          description: 'More than 80% of HikariCP connections in use — saturation risk.'
 
       - alert: DatabaseConnectionPoolCritical
         expr: hikaricp_connections_active / hikaricp_connections_max > 0.95
@@ -131,10 +229,19 @@ groups:
           severity: critical
           service: ots-erp
         annotations:
-          summary: 'Database connection pool critical'
-          description: 'Database connection pool is 95%+ full - queries may fail!'
+          summary: 'DB connection pool saturated'
+          description: 'HikariCP pool above 95% — requests will start failing!'
 
-      # Slow database queries
+      - alert: DatabaseConnectionsPending
+        expr: hikaricp_connections_pending > 5
+        for: 2m
+        labels:
+          severity: warning
+          service: ots-erp
+        annotations:
+          summary: 'DB connections waiting for pool slot'
+          description: '{{ $value }} connections waiting for a HikariCP slot.'
+
       - alert: SlowDatabaseQueries
         expr: rate(spring_data_repository_invocations_seconds_sum[5m]) / rate(spring_data_repository_invocations_seconds_count[5m]) > 1
         for: 5m
@@ -142,15 +249,34 @@ groups:
           severity: warning
           service: ots-erp
         annotations:
-          summary: 'Slow database queries detected'
-          description: 'Average database query time is above 1 second.'
+          summary: 'Slow database queries'
+          description: 'Average repository query time above 1s (current: {{ $value | printf "%.2f" }}s).'
+
+      - alert: PostgresDown
+        expr: pg_up == 0
+        for: 1m
+        labels:
+          severity: critical
+          service: postgres
+        annotations:
+          summary: 'PostgreSQL unreachable'
+          description: 'The postgres-exporter cannot reach the database.'
+
+      - alert: PostgresHighConnections
+        expr: pg_stat_activity_count / pg_settings_max_connections > 0.8
+        for: 5m
+        labels:
+          severity: warning
+          service: postgres
+        annotations:
+          summary: 'PostgreSQL high connection count'
+          description: 'More than 80% of max PostgreSQL connections in use (current: {{ $value | printf "%.0f" }}%).'
 
   # ===========================================
-  # Traefik / Load Balancer Alerts
+  # Traefik Alerts
   # ===========================================
   - name: traefik
     rules:
-      # High request latency through Traefik
       - alert: TraefikHighLatency
         expr: |
           histogram_quantile(0.95,
@@ -162,9 +288,8 @@ groups:
           service: traefik
         annotations:
           summary: 'High latency on {{ $labels.service }}'
-          description: 'Traefik reports 95th percentile latency above 3 seconds.'
+          description: 'Traefik p95 latency above 3s on {{ $labels.service }}.'
 
-      # Backend service errors
       - alert: TraefikBackendErrors
         expr: |
           sum(rate(traefik_service_requests_total{code=~"5.."}[5m])) by (service)
@@ -178,7 +303,6 @@ groups:
           summary: 'Backend errors on {{ $labels.service }}'
           description: 'More than 10% of requests to {{ $labels.service }} are failing.'
 
-      # Too many open connections
       - alert: TraefikTooManyConnections
         expr: traefik_entrypoint_open_connections > 1000
         for: 5m
@@ -186,15 +310,29 @@ groups:
           severity: warning
           service: traefik
         annotations:
-          summary: 'High number of open connections'
-          description: 'Traefik has more than 1000 open connections.'
+          summary: 'Too many open connections on Traefik'
+          description: 'More than 1000 simultaneous connections on Traefik (current: {{ $value }}).'
 
   # ===========================================
-  # Disk Space Alerts
+  # Keycloak Alerts
+  # ===========================================
+  - name: keycloak
+    rules:
+      - alert: KeycloakDown
+        expr: up{job="keycloak"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          service: keycloak
+        annotations:
+          summary: 'Keycloak is down'
+          description: 'Keycloak authentication service is offline — users cannot log in!'
+
+  # ===========================================
+  # Storage / Monitoring Alerts
   # ===========================================
   - name: storage
     rules:
-      # Prometheus storage growing too fast (predict based on actual disk space)
       - alert: PrometheusStorageFilling
         expr: |
           (
@@ -208,34 +346,14 @@ groups:
           service: prometheus
         annotations:
           summary: 'Prometheus storage growing rapidly'
-          description: 'Prometheus storage is predicted to exceed 10GB within 7 days. Current size: {{ $value | humanize1024 }}B.'
+          description: 'Prometheus storage predicted to exceed 10GB within 7 days (current: {{ $value | humanize1024 }}B).'
 
-      # Disk space low on host
-      - alert: HostDiskSpaceLow
-        expr: |
-          (
-            node_filesystem_avail_bytes{mountpoint="/"} 
-            / node_filesystem_size_bytes{mountpoint="/"}
-          ) * 100 < 15
-        for: 10m
-        labels:
-          severity: warning
-          service: infrastructure
-        annotations:
-          summary: 'Host disk space running low'
-          description: 'Less than 15% disk space remaining on root filesystem.'
-
-      # Disk space critical
-      - alert: HostDiskSpaceCritical
-        expr: |
-          (
-            node_filesystem_avail_bytes{mountpoint="/"} 
-            / node_filesystem_size_bytes{mountpoint="/"}
-          ) * 100 < 5
+      - alert: LokiIngestionSlow
+        expr: rate(loki_request_duration_seconds_sum{route="/loki/api/v1/push"}[5m]) / rate(loki_request_duration_seconds_count{route="/loki/api/v1/push"}[5m]) > 1
         for: 5m
         labels:
-          severity: critical
-          service: infrastructure
+          severity: warning
+          service: loki
         annotations:
-          summary: 'Host disk space critically low'
-          description: 'Less than 5% disk space remaining - immediate action required!'
+          summary: 'Loki ingestion slow'
+          description: 'Average log ingestion time into Loki exceeds 1s.'

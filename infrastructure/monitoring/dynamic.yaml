@@ -48,15 +48,6 @@ http:
         burst: 200
         period: 1m
 
-    admin-ip-whitelist:
-      ipAllowList:
-        sourceRange:
-          - "0.0.0.0/0"  # Allow all IPv4
-          - "::/0"       # Allow all IPv6
-          # To restrict to specific IPs, replace above with:
-          # - "YOUR.PUBLIC.IP.HERE/32"
-          # - "5.189.158.222/32"  # VPS IP
-
     compress:
       compress: { }
 

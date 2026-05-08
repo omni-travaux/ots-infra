@@ -2,14 +2,12 @@ global:
   scrape_interval: 15s
   evaluation_interval: 15s
 
-# Alertmanager configuration
 alerting:
   alertmanagers:
     - static_configs:
         - targets:
             - alertmanager:9093
 
-# Load alert rules
 rule_files:
   - /etc/prometheus/alert-rules.yml
 
@@ -35,6 +33,27 @@ scrape_configs:
       - targets: ['keycloak:9000']
         labels:
           application: 'keycloak'
+          environment: 'production'
+
+  - job_name: 'node-exporter'
+    static_configs:
+      - targets: ['node-exporter:9100']
+        labels:
+          application: 'node-exporter'
+          environment: 'production'
+
+  - job_name: 'postgres-exporter'
+    static_configs:
+      - targets: ['postgres-exporter:9187']
+        labels:
+          application: 'postgres'
+          environment: 'production'
+
+  - job_name: 'loki'
+    static_configs:
+      - targets: ['loki:3100']
+        labels:
+          application: 'loki'
           environment: 'production'
 
   - job_name: 'prometheus'

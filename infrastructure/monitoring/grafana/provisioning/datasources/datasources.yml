@@ -3,17 +3,36 @@ apiVersion: 1
 datasources:
   - name: Prometheus
     type: prometheus
+    uid: prometheus
     access: proxy
     url: http://prometheus:9090
     isDefault: true
-    editable: true
+    editable: false
     jsonData:
-      timeInterval: 5s
+      timeInterval: 15s
+      httpMethod: POST
 
   - name: Loki
     type: loki
+    uid: loki
     access: proxy
     url: http://loki:3100
-    editable: true
+    editable: false
     jsonData:
-      maxLines: 1000
+      maxLines: 2000
+      derivedFields:
+        - name: correlationId
+          matcherRegex: '"correlationId":"([^"]+)"'
+          url: ''
+          datasourceUid: loki
+          urlDisplayLabel: 'Voir logs liés'
+
+  - name: Alertmanager
+    type: alertmanager
+    uid: alertmanager
+    access: proxy
+    url: http://alertmanager:9093
+    editable: false
+    jsonData:
+      handleGrafanaManagedAlerts: false
+      implementation: prometheus

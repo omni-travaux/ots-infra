@@ -9,27 +9,10 @@ clients:
   - url: http://loki:3100/loki/api/v1/push
 
 scrape_configs:
-  # Scrape application log files (plain text)
-  - job_name: ots-erp-application
-    static_configs:
-      - targets:
-          - ots-erp-backend
-        labels:
-          job: ots-erp
-          application: ots-erp
-          environment: production
-          __path__: /var/log/app/*.log
-    pipeline_stages:
-      - regex:
-          expression: '^(?P<timestamp>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}) \[(?P<thread>.*?)\] (?P<level>\w+)\s+(?P<logger>.*?) - (?P<message>.*)$'
-      - labels:
-          level:
-          logger:
-      - timestamp:
-          source: timestamp
-          format: '2006-01-02 15:04:05.000'
-
-  # Scrape JSON structured logs from files
+  # Scrape backend structured logs from JSON files only.
+  # This avoids duplicate ingestion of the same event from:
+  # 1. plain text file logs
+  # 2. backend container stdout
   - job_name: ots-erp-json-logs
     static_configs:
       - targets:
@@ -51,12 +34,15 @@ scrape_configs:
             spanId: spanId
             userId: userId
             requestId: requestId
+            correlationId: correlationId
             stack_trace: stack_trace
       - labels:
           level:
           logger:
           traceId:
           userId:
+          requestId:
+          correlationId:
       - timestamp:
           source: timestamp
           format: RFC3339Nano
@@ -107,27 +93,99 @@ scrape_configs:
                 source: timestamp
                 format: '2006-01-02 15:04:05,000'
 
-      # Parse JSON logs from backend container
+      # Parse Grafana logs (logfmt-style: logger=settings t=... level=info msg="...")
       - match:
-          selector: '{container="ots-erp-backend"}'
+          selector: '{container="grafana"}'
           stages:
-            - json:
-                expressions:
-                  timestamp: '"@timestamp"'
+            - logfmt:
+                mapping:
+                  timestamp: t
                   level: level
-                  logger: logger_name
-                  message: message
-                  traceId: traceId
-                  userId: userId
-                  requestId: requestId
-                  stack_trace: stack_trace
+                  logger: logger
+                  message: msg
             - labels:
                 level:
                 logger:
-                traceId:
-                userId:
-            # Keep message as main output, stack_trace available via json parsing in Grafana
+            - timestamp:
+                source: timestamp
+                format: RFC3339Nano
             - output:
                 source: message
+
+      # Parse Prometheus-family logs (Prometheus, Alertmanager, Loki, Promtail)
+      - match:
+          selector: '{container=~"prometheus|alertmanager|loki|promtail"}'
+          stages:
+            - logfmt:
+                mapping:
+                  timestamp: ts
+                  level: level
+                  logger: caller
+                  message: msg
+            - labels:
+                level:
+                logger:
+            - timestamp:
+                source: timestamp
+                format: RFC3339Nano
+            - output:
+                source: message
+
+      # Parse MinIO JSON logs
+      - match:
+          selector: '{container="minio"}'
+          stages:
+            - json:
+                expressions:
+                  timestamp: time
+                  level: level
+                  message: message
+                  logger: source
+            - labels:
+                level:
+                logger:
+            - timestamp:
+                source: timestamp
+                format: RFC3339Nano
+            - output:
+                source: message
+
+      # Parse nginx access logs from the frontend container
+      - match:
+          selector: '{container="ots-erp-frontend"}'
+          stages:
+            - regex:
+                expression: '^(?P<remote_addr>\S+) - (?P<remote_user>\S+) \[(?P<timestamp>[^\]]+)\] "(?P<request_method>[A-Z]+) (?P<request_path>\S+)(?: [^"]+)?" (?P<status>\d{3}) (?P<body_bytes_sent>\d+) "(?P<http_referer>[^"]*)" "(?P<http_user_agent>[^"]*)"'
+            - labels:
+                request_method:
+                status:
+            - timestamp:
+                source: timestamp
+                format: '02/Jan/2006:15:04:05 -0700'
+
+      # Parse PostgreSQL logs when the default stderr format is enabled
+      - match:
+          selector: '{container="postgres"}'
+          stages:
+            - regex:
+                expression: '^(?P<timestamp>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?) UTC \[(?P<pid>\d+)\] (?P<level>[A-Z]+):\s+(?P<message>.*)$'
+            - labels:
+                level:
+                pid:
+            - timestamp:
+                source: timestamp
+                format: '2006-01-02 15:04:05.000'
+
+      # Parse pgAdmin Python/Gunicorn-style logs
+      - match:
+          selector: '{container="pgadmin"}'
+          stages:
+            - regex:
+                expression: '^(?P<timestamp>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:,\d+)?)\s+(?P<level>[A-Z]+)\s+(?P<message>.*)$'
+            - labels:
+                level:
+            - timestamp:
+                source: timestamp
+                format: '2006-01-02 15:04:05,000'
 
   # Traefik logs are captured via the docker-containers job above (stdout/stderr)

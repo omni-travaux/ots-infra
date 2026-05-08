@@ -47,7 +47,6 @@ tls:
 certificatesResolvers:
   letsencrypt:
     acme:
-      email: "ots.travaux.contact@gmail.com"
       storage: /letsencrypt/acme.json
       httpChallenge:
         entryPoint: web
