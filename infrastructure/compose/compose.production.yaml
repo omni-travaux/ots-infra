@@ -10,7 +10,7 @@ services:
       - "80:80"
       - "443:443"
     volumes:
-      - '/var/run/docker.sock:/var/run/docker.sock:rw'
+      - '/var/run/docker.sock:/var/run/docker.sock:ro'
       - '../monitoring/traefik.yml:/etc/traefik/traefik.yml:ro'
       - '../monitoring/dynamic.yaml:/etc/traefik/dynamic.yaml:ro'
       - 'traefik-certificates:/letsencrypt'
@@ -99,8 +99,12 @@ services:
       - 'SMTP_PASSWORD=${SMTP_PASSWORD}'
       - 'SMTP_FROM=${SMTP_FROM}'
       - 'SMTP_FROM_NAME=${SMTP_FROM_NAME}'
+      - 'KC_SPI_EVENTS_LISTENER_OTS_WEBHOOK_WEBHOOK_URL=http://ots-erp-backend:8080/api/v1/webhooks/keycloak/admin-events'
+      - 'KC_SPI_EVENTS_LISTENER_OTS_WEBHOOK_SECRET=${KEYCLOAK_WEBHOOK_SECRET}'
+      - 'KC_SPI_EVENTS_LISTENER_OTS_WEBHOOK_SIGNATURE_HEADER=X-KC-Signature'
     volumes:
       - '../keycloak/realm-production.json:/opt/keycloak/data/import/realm-production.json:ro'
+      - '../../keycloak-event-listener/build/libs/ots-keycloak-webhook-listener.jar:/opt/keycloak/providers/ots-keycloak-webhook-listener.jar'
     networks:
       - ots-network
     security_opt:
@@ -229,6 +233,7 @@ services:
       - 'KEYCLOAK_ADMIN_CLIENT_SECRET=${KEYCLOAK_ADMIN_CLIENT_SECRET}'
       - 'KEYCLOAK_APP_CLIENT_ID_WEB=${KEYCLOAK_APP_CLIENT_ID_WEB}'
       - 'KEYCLOAK_APP_CLIENT_ID_MOBILE=${KEYCLOAK_APP_CLIENT_ID_MOBILE}'
+      - 'KEYCLOAK_WEBHOOK_SECRET=${KEYCLOAK_WEBHOOK_SECRET}'
       - 'SERVER_PORT=8080'
       - 'MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE=health,info,prometheus'
       - 'MANAGEMENT_ENDPOINT_HEALTH_SHOW_DETAILS=when_authorized'
@@ -341,8 +346,6 @@ services:
       - '--storage.tsdb.retention.time=30d'
       - '--web.console.libraries=/usr/share/prometheus/console_libraries'
       - '--web.console.templates=/usr/share/prometheus/consoles'
-      - '--web.enable-lifecycle'
-      - '--web.enable-admin-api'
     networks:
       - ots-network
     security_opt:
@@ -366,7 +369,7 @@ services:
     image: 'prom/alertmanager:v0.28.1'
     container_name: alertmanager
     restart: unless-stopped
-    user: "0:0"  
+    user: "65534:65534"
     volumes:
       - '../monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml.template:ro'
       - '../monitoring/alertmanager-entrypoint.sh:/entrypoint.sh:ro'
@@ -470,7 +473,7 @@ services:
     image: 'grafana/promtail:3.6'
     container_name: promtail
     restart: unless-stopped
-    user: "0:0"
+    user: "65534:65534"
     volumes:
       - '../monitoring/promtail-config.yaml:/etc/promtail/config.yaml:ro'
       - '/var/run/docker.sock:/var/run/docker.sock:ro'

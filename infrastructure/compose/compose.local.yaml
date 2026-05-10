@@ -1,4 +1,3 @@
-version: "3.8"
 services:
   postgres:
     image: 'postgres:17.4'
@@ -54,6 +53,9 @@ services:
       - 'KC_PROXY_HEADERS=xforwarded'
       - 'KEYCLOAK_ADMIN=admin'
       - 'KEYCLOAK_ADMIN_PASSWORD=admin'
+      - 'KC_SPI_EVENTS_LISTENER_OTS_WEBHOOK_WEBHOOK_URL=http://host.docker.internal:8080/api/v1/webhooks/keycloak/admin-events'
+      - 'KC_SPI_EVENTS_LISTENER_OTS_WEBHOOK_SECRET=${KEYCLOAK_WEBHOOK_SECRET:-local-dev-secret}'
+      - 'KC_SPI_EVENTS_LISTENER_OTS_WEBHOOK_SIGNATURE_HEADER=X-KC-Signature'
     ports:
       - '127.0.0.1:8180:8180'
     depends_on:
@@ -91,6 +93,7 @@ services:
       - 'MINIO_SECRET_KEY=minioadmin'
       - 'SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI=http://keycloak:8180/realms/ots-erp'
       - 'SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_JWK_SET_URI=http://keycloak:8180/realms/ots-erp/protocol/openid-connect/certs'
+      - 'KEYCLOAK_WEBHOOK_SECRET=${KEYCLOAK_WEBHOOK_SECRET:-local-dev-secret}'
     ports:
       - '8000:8000'
     depends_on:

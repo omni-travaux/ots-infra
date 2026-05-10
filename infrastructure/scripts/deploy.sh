@@ -38,6 +38,13 @@ COMPOSE_FILE="$COMPOSE_DIR/compose.production.yaml"
 CI_MODE="${CI:-false}"
 SKIP_PROMPTS="${SKIP_PROMPTS:-$CI_MODE}"
 
+# Match .github/workflows/deploy.yml: selective rebuilds (set by detect_changes / manual overrides)
+FORCE_ALL="${FORCE_ALL:-false}"
+CHANGED_BACKEND="${CHANGED_BACKEND:-}"
+CHANGED_FRONTEND="${CHANGED_FRONTEND:-}"
+CHANGED_LISTENER="${CHANGED_LISTENER:-}"
+CHANGED_INFRA="${CHANGED_INFRA:-}"
+
 # Logging functions
 log_info() {
     echo -e "${BLUE}[INFO]${NC} $*"
@@ -146,30 +153,145 @@ setup_environment() {
 }
 
 ################################################################################
+# CHANGE DETECTION (align with deploy.yml paths-filter)
+################################################################################
+
+detect_changes_since() {
+    local from_ref="${1:-}"
+    local to_ref="${2:-HEAD}"
+
+    if [[ -z "$from_ref" ]] || [[ "$from_ref" == "$to_ref" ]]; then
+        CHANGED_BACKEND="false"
+        CHANGED_FRONTEND="false"
+        CHANGED_LISTENER="false"
+        CHANGED_INFRA="false"
+        return 0
+    fi
+
+    local names
+    names="$(git diff --name-only "$from_ref" "$to_ref" 2>/dev/null || true)"
+
+    if echo "$names" | grep -qE '^back-end/'; then
+        CHANGED_BACKEND="true"
+    else
+        CHANGED_BACKEND="false"
+    fi
+
+    if echo "$names" | grep -qE '^front-end/'; then
+        CHANGED_FRONTEND="true"
+    else
+        CHANGED_FRONTEND="false"
+    fi
+
+    if echo "$names" | grep -qE '^keycloak-event-listener/'; then
+        CHANGED_LISTENER="true"
+    else
+        CHANGED_LISTENER="false"
+    fi
+
+    if echo "$names" | grep -qE '^infrastructure/'; then
+        CHANGED_INFRA="true"
+    else
+        CHANGED_INFRA="false"
+    fi
+}
+
+apply_force_all_flags() {
+    if [[ "${FORCE_ALL:-false}" == "true" ]]; then
+        CHANGED_BACKEND="true"
+        CHANGED_FRONTEND="true"
+        CHANGED_LISTENER="true"
+        CHANGED_INFRA="true"
+    fi
+}
+
+################################################################################
 # BUILD IMAGES
 ################################################################################
 
+build_keycloak_listener() {
+    # Skip if caller signals no changes (CI sets BUILD_KEYCLOAK_LISTENER=false)
+    if [[ "${BUILD_KEYCLOAK_LISTENER:-true}" == "false" ]]; then
+        log_info "Keycloak listener unchanged — skipping JAR build."
+        return 0
+    fi
+
+    print_header "Building Keycloak Event Listener"
+
+    local jar_target="$PROJECT_ROOT/keycloak-event-listener/build/libs/ots-keycloak-webhook-listener.jar"
+
+    log_info "Building JAR via Gradle..."
+    cd "$PROJECT_ROOT/back-end"
+    ./gradlew :keycloak-event-listener:jar --quiet
+
+    if [[ ! -f "$jar_target" ]]; then
+        error_exit "JAR not found after build: $jar_target"
+    fi
+    log_success "Keycloak listener JAR ready: $jar_target"
+}
+
+# Restart Keycloak and wait for health (used after a new provider JAR is on disk).
+keycloak_restart_and_wait() {
+    print_header "Restarting Keycloak"
+
+    cd "$COMPOSE_DIR"
+    docker compose -f compose.production.yaml restart keycloak
+
+    log_info "Waiting for Keycloak to become healthy..."
+    local attempts=0
+    while [[ $attempts -lt 24 ]]; do
+        local status
+        status=$(docker inspect --format='{{.State.Health.Status}}' keycloak 2>/dev/null || echo "unknown")
+        if [[ "$status" == "healthy" ]]; then
+            log_success "Keycloak is healthy"
+            return 0
+        fi
+        attempts=$((attempts + 1))
+        sleep 5
+    done
+    log_warning "Keycloak did not become healthy within 2 minutes"
+}
+
+restart_keycloak() {
+    # Skip if caller signals no listener changes
+    if [[ "${BUILD_KEYCLOAK_LISTENER:-true}" == "false" ]]; then
+        log_info "Keycloak listener unchanged — skipping restart."
+        return 0
+    fi
+
+    keycloak_restart_and_wait
+}
+
 build_backend() {
+    if [[ "${BUILD_BACKEND:-true}" == "false" ]]; then
+        log_info "Backend unchanged — skipping image build."
+        return 0
+    fi
+
     print_header "Building Backend"
-    
+
     cd "$BACKEND_DIR"
-    
+
     log_info "Building backend Docker image..."
     docker build -t ots-erp-backend:latest .
-    
+
     log_success "Backend image built: ots-erp-backend:latest"
 }
 
 build_frontend() {
+    if [[ "${BUILD_FRONTEND:-true}" == "false" ]]; then
+        log_info "Frontend unchanged — skipping image build."
+        return 0
+    fi
+
     print_header "Building Frontend"
-    
+
     cd "$FRONTEND_DIR"
-    
-    # Source environment variables for build args
+
     set +u
     source "$ENV_FILE"
     set -u
-    
+
     log_info "Building frontend Docker image with OIDC configuration..."
     docker build \
         --build-arg VITE_OIDC_AUTHORITY="https://auth.${DOMAIN}/realms/ots-erp" \
@@ -179,7 +301,7 @@ build_frontend() {
         --build-arg VITE_APP_TITLE="${VITE_APP_TITLE:-OTS ERP}" \
         --build-arg VITE_APP_VERSION="${VITE_APP_VERSION:-1.0.0}" \
         -t ots-erp-frontend:latest .
-    
+
     log_success "Frontend image built: ots-erp-frontend:latest"
 }
 
@@ -235,9 +357,11 @@ health_checks() {
             fi
         done < <(docker compose -f compose.production.yaml ps --format "{{.Status}}" 2>/dev/null || echo "")
         
-        # Check critical services
+        # Check critical services (same pattern as .github/workflows/deploy.yml)
         for service in "${critical_services[@]}"; do
-            if docker compose -f compose.production.yaml ps "$service" 2>/dev/null | grep -q "healthy"; then
+            local status
+            status=$(docker inspect --format='{{.State.Health.Status}}' "$service" 2>/dev/null || echo "unknown")
+            if [[ "$status" == "healthy" ]]; then
                 critical_healthy=$((critical_healthy + 1))
             fi
         done
@@ -345,23 +469,91 @@ reset_logs() {
 }
 
 ################################################################################
+# SELECTIVE REBUILD + COMPOSE (shared: manual update + ci-deploy)
+# LISTENER_JAR_SOURCE=build (default): Gradle JAR on host, then Keycloak restart.
+# LISTENER_JAR_SOURCE=prebuilt: JAR already on disk (e.g. CI scp) — Keycloak restart only.
+################################################################################
+
+selective_deploy_steps() {
+    local listener_mode="${LISTENER_JAR_SOURCE:-build}"
+
+    log_info "Deploy steps: backend=$CHANGED_BACKEND frontend=$CHANGED_FRONTEND listener=$CHANGED_LISTENER infra=$CHANGED_INFRA force_all=${FORCE_ALL:-false} listener_jar=$listener_mode"
+
+    if [[ "$CHANGED_LISTENER" == "true" ]] || [[ "$FORCE_ALL" == "true" ]]; then
+        if [[ "$listener_mode" == "prebuilt" ]]; then
+            log_info "Listener JAR already on host — restarting Keycloak only."
+            keycloak_restart_and_wait
+        else
+            BUILD_KEYCLOAK_LISTENER=true build_keycloak_listener
+            BUILD_KEYCLOAK_LISTENER=true restart_keycloak
+        fi
+    else
+        log_info "Keycloak listener unchanged — skipping JAR build and Keycloak restart."
+    fi
+
+    if [[ "$CHANGED_BACKEND" == "true" ]] || [[ "$FORCE_ALL" == "true" ]]; then
+        BUILD_BACKEND=true build_backend
+    else
+        log_info "Backend unchanged — skipping image build."
+    fi
+
+    if [[ "$CHANGED_FRONTEND" == "true" ]] || [[ "$FORCE_ALL" == "true" ]]; then
+        BUILD_FRONTEND=true build_frontend
+    else
+        log_info "Frontend unchanged — skipping image build."
+    fi
+
+    deploy
+    health_checks
+}
+
+################################################################################
 # UPDATE (PULL & REBUILD)
 ################################################################################
 
 update_deploy() {
     print_header "Update Deployment"
-    
+
     cd "$PROJECT_ROOT"
-    
+
+    local head_before
+    head_before="$(git rev-parse HEAD)"
+
     log_info "Pulling latest code..."
+    git fetch origin "$(git rev-parse --abbrev-ref HEAD)" || true
     git pull origin "$(git rev-parse --abbrev-ref HEAD)"
-    
-    build_backend
-    build_frontend
-    deploy
-    health_checks
-    
+
+    local head_after
+    head_after="$(git rev-parse HEAD)"
+    detect_changes_since "$head_before" "$head_after"
+    apply_force_all_flags
+
+    selective_deploy_steps
+
     log_success "Update complete"
+}
+
+################################################################################
+# CI / GitHub Actions (env CHANGED_* + FORCE_ALL from paths-filter; JAR pre-uploaded)
+################################################################################
+
+ci_deploy() {
+    print_header "CI deployment (GitHub Actions → VPS)"
+
+    check_prerequisites
+    cd "$PROJECT_ROOT"
+
+    local branch="${CI_DEPLOY_BRANCH:-main}"
+    log_info "Syncing repository to origin/${branch}..."
+    git fetch origin "$branch"
+    git reset --hard "origin/${branch}"
+
+    setup_environment
+    apply_force_all_flags
+
+    LISTENER_JAR_SOURCE=prebuilt selective_deploy_steps
+
+    log_success "CI deployment complete"
 }
 
 ################################################################################
@@ -371,11 +563,14 @@ update_deploy() {
 full_deploy() {
     check_prerequisites
     setup_environment
-    build_backend
-    build_frontend
+    # Full run: always rebuild all artifacts (equivalent to deploy.yml force_all on a fresh host)
+    BUILD_KEYCLOAK_LISTENER=true build_keycloak_listener
+    BUILD_BACKEND=true build_backend
+    BUILD_FRONTEND=true build_frontend
     deploy
+    BUILD_KEYCLOAK_LISTENER=true restart_keycloak
     health_checks
-    
+
     print_header "Deployment Complete"
     log_success "OTS ERP is now running!"
     echo ""
@@ -399,26 +594,33 @@ OTS ERP Production Deployment Script
 Usage: $0 [command] [options]
 
 Commands:
-  (none)          Full deployment (build + deploy + health check)
-  update          Pull latest code, rebuild, and redeploy
-  deploy-only     Deploy without rebuilding images
-  build           Build images only (no deploy)
-  restart [svc]   Restart all services or specific service
-  status          Show status of all services
-  logs [svc]      Show logs (optionally for specific service)
-  health          Run health checks
-  clean           Remove all containers and volumes
-  reset-logs      Reset log volumes with correct permissions
-  help            Show this help message
+  (none)              Full deployment (build + deploy + health check)
+  update [--force-all]  Pull latest code; rebuild only changed paths (see deploy.yml); optional full rebuild
+  ci-deploy             VPS entrypoint for GitHub Actions: reset to origin/main, use env CHANGED_* / FORCE_ALL, prebuilt listener JAR
+  deploy-only         Deploy without rebuilding images
+  build               Build images only (no deploy)
+  keycloak-listener   Build listener JAR and restart Keycloak
+  restart [svc]       Restart all services or specific service
+  status              Show status of all services
+  logs [svc]          Show logs (optionally for specific service)
+  health              Run health checks
+  clean               Remove all containers and volumes
+  reset-logs          Reset log volumes with correct permissions
+  help                Show this help message
 
 Environment Variables:
   CI=true         Run in CI mode (no prompts, no colors)
   SKIP_PROMPTS=true  Skip confirmation prompts
-  ENV_FILE=path   Path to .env file (default: infrastructure/.env)
+  ENV_FILE=path   Path to .env file (default: infrastructure/compose/.env)
+  FORCE_ALL=true     Same as update --force-all (rebuild backend, frontend, listener; restart Keycloak)
+  CHANGED_*=true|false  Override change detection (CI); matches deploy.yml outputs
+  CI_DEPLOY_BRANCH=main  Branch for ci-deploy git reset (default: main)
 
 Examples:
   $0                    # Full deployment
-  $0 update             # Pull, rebuild, redeploy
+  $0 update             # Pull, rebuild changed components, compose up, health
+  $0 update --force-all # Rebuild everything (like deploy.yml workflow_dispatch force_all)
+  FORCE_ALL=true $0 update
   $0 restart ots-erp-back  # Restart backend only
   $0 logs ots-erp-back  # View backend logs
   CI=true $0            # CI mode deployment
@@ -431,7 +633,17 @@ case "${1:-}" in
         show_help
         ;;
     update)
+        for arg in "${@:2}"; do
+            if [[ "$arg" == "--force-all" ]]; then
+                FORCE_ALL=true
+            fi
+        done
         update_deploy
+        ;;
+    ci-deploy)
+        export CI="${CI:-true}"
+        export SKIP_PROMPTS="${SKIP_PROMPTS:-true}"
+        ci_deploy
         ;;
     deploy-only)
         check_prerequisites
@@ -441,9 +653,16 @@ case "${1:-}" in
         ;;
     build)
         check_prerequisites
-        build_backend
-        build_frontend
-        log_success "Build complete"
+        BUILD_KEYCLOAK_LISTENER=true build_keycloak_listener
+        BUILD_BACKEND=true build_backend
+        BUILD_FRONTEND=true build_frontend
+        log_success "Build complete (listener JAR + backend + frontend images)"
+        ;;
+    keycloak-listener)
+        check_prerequisites
+        build_keycloak_listener
+        restart_keycloak
+        log_success "Keycloak listener deployed"
         ;;
     restart)
         restart_service "${2:-}"

@@ -4,6 +4,20 @@
 
 This directory contains Keycloak realm configuration files for the OTS ERP application.
 
+### User-delete webhook SPI (no custom Keycloak image)
+
+Compose bind-mounts the pre-built JAR into the official Keycloak image:
+
+`../../keycloak-event-listener/build/libs/ots-keycloak-webhook-listener.jar` → `/opt/keycloak/providers/ots-keycloak-webhook-listener.jar`
+
+Build once from the repo (paths are relative to `infrastructure/compose/`):
+
+```bash
+cd back-end && ./gradlew :keycloak-event-listener:jar
+```
+
+Set **`KEYCLOAK_WEBHOOK_SECRET`** in `.env` to the same value as the Spring app (`KEYCLOAK_WEBHOOK_SECRET` / `keycloak.webhook.secret`). Compose wires Keycloak `KC_SPI_EVENTS_LISTENER_OTS_WEBHOOK_*` for you.
+
 ## Files
 
 - **realm-export.json**: Development configuration with test users (for local development)
@@ -33,6 +47,9 @@ SMTP_USER=your-smtp-user
 SMTP_PASSWORD=your-smtp-password
 SMTP_FROM=noreply@your-domain.com
 SMTP_FROM_NAME=OTS ERP
+
+# Must match Spring `keycloak.webhook.secret` and Keycloak listener SPI
+KEYCLOAK_WEBHOOK_SECRET=your-long-random-secret
 ```
 
 ### First Run

@@ -1,0 +1,36 @@
+plugins {
+    id 'java'
+}
+
+group = 'org.ots.ma'
+version = '1.0.0'
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    compileOnly 'org.keycloak:keycloak-server-spi:26.2.5'
+    compileOnly 'org.keycloak:keycloak-services:26.2.5'
+    compileOnly 'org.jboss.logging:jboss-logging:3.6.0.Final'
+}
+
+tasks.named('jar', Jar) {
+    archiveFileName = 'ots-keycloak-webhook-listener.jar'
+    manifest {
+        attributes('Implementation-Title': 'OTS Keycloak webhook listener')
+    }
+}
+
+tasks.named('jar', Jar) {
+    archiveFileName = 'ots-keycloak-webhook-listener.jar'
+    manifest {
+        attributes('Implementation-Title': 'OTS Keycloak webhook listener')
+    }
+}
