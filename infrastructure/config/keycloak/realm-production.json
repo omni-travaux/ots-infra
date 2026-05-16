@@ -52,6 +52,7 @@
         "post.logout.redirect.uris": "https://${DOMAIN}/*"
       },
       "defaultClientScopes": [
+        "basic",
         "web-origins",
         "acr",
         "profile",

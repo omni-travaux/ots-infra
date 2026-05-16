@@ -1,14 +1,30 @@
 #!/bin/bash
 # Enhanced OTS ERP Backup Script with Encryption
-set -e
+set -euo pipefail
 
 # Configuration
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+INFRA_DIR="$(dirname "$SCRIPT_DIR")"
 BACKUP_DIR="${BACKUP_DIR:-/var/backups/ots-erp}"
 TIMESTAMP=$(date +"%Y%m%d_%H%M%S")
 RETENTION_DAYS="${RETENTION_DAYS:-30}"
 ENCRYPTION_KEY="${BACKUP_ENCRYPTION_KEY:-}"  # Set in environment
-COMPOSE_FILE="${COMPOSE_FILE:-infrastructure/compose/compose.production.yaml}"
-PROJECT_NAME="${PROJECT_NAME:-ots-erp}"
+PROJECT_NAME="${PROJECT_NAME:-compose}"
+COMPOSE_DIR="$INFRA_DIR/compose"
+ENV_FILE="${ENV_FILE:-$COMPOSE_DIR/.env}"
+COMPOSE_FILES=(
+    "$COMPOSE_DIR/compose.base.yaml"
+    "$COMPOSE_DIR/compose.infra.yaml"
+    "$COMPOSE_DIR/compose.platform.yaml"
+    "$COMPOSE_DIR/compose.apps.yaml"
+)
+
+# Source .env for DB credentials
+if [[ -f "$ENV_FILE" ]]; then
+    set +u
+    source "$ENV_FILE"
+    set -u
+fi
 
 # Remote backup configuration (optional)
 REMOTE_BACKUP="${REMOTE_BACKUP:-false}"
@@ -32,14 +48,14 @@ log_info "Starting encrypted backup process at $(date)"
 
 # Backup PostgreSQL
 log_info "Backing up PostgreSQL database..."
-POSTGRES_CONTAINER=$(docker compose -f "$COMPOSE_FILE" -p "$PROJECT_NAME" ps -q postgres)
+POSTGRES_CONTAINER=$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" ps -q postgres)
 if [ -z "$POSTGRES_CONTAINER" ]; then
     log_error "PostgreSQL container not found!"
     exit 1
 fi
 
 DB_NAME="${POSTGRES_DB:-ots_erp_db}"
-DB_USER="${POSTGRES_USER:-otsadmin}"
+DB_USER="${POSTGRES_USER:-ots}"
 
 # Create compressed backup
 docker exec "$POSTGRES_CONTAINER" pg_dump -U "$DB_USER" "$DB_NAME" | gzip > "$BACKUP_DIR/postgres_${TIMESTAMP}.sql.gz"
@@ -59,7 +75,7 @@ fi
 
 # Backup MinIO data
 log_info "Backing up MinIO data..."
-MINIO_CONTAINER=$(docker compose -f "$COMPOSE_FILE" -p "$PROJECT_NAME" ps -q minio)
+MINIO_CONTAINER=$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" ps -q minio)
 if [ -n "$MINIO_CONTAINER" ]; then
     docker run --rm \
         --volumes-from "$MINIO_CONTAINER" \

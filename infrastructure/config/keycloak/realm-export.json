@@ -54,6 +54,7 @@
         "post.logout.redirect.uris": "http://localhost/*##http://localhost:5173/*##http://localhost:3000/*"
       },
       "defaultClientScopes": [
+        "basic",
         "web-origins",
         "acr",
         "profile",

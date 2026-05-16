@@ -1,0 +1,87 @@
+services:
+  ots-erp-back:
+    image: '${BACKEND_IMAGE:-ots-erp-backend:latest}'
+    container_name: ots-erp-backend
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    environment:
+      - 'SPRING_PROFILES_ACTIVE=production'
+      - 'SPRING_DATASOURCE_URL=jdbc:postgresql://postgres:5432/${POSTGRES_DB}'
+      - 'SPRING_DATASOURCE_USERNAME=${POSTGRES_USER}'
+      - 'SPRING_DATASOURCE_PASSWORD=${POSTGRES_PASSWORD}'
+      - 'SERVER_URL=http://ots-erp-backend:8080'
+      - 'MINIO_URL=https://minio.${DOMAIN}'
+      - 'MINIO_ACCESS_KEY=${MINIO_ROOT_USER}'
+      - 'MINIO_SECRET_KEY=${MINIO_ROOT_PASSWORD}'
+      - 'MINIO_BUCKET_NAME=${MINIO_BUCKET_NAME}'
+      - 'DOMAIN=${DOMAIN}'
+      - 'OIDC_ISSUER_URI=https://auth.${DOMAIN}/realms/ots-erp'
+      - 'OIDC_JWK_SET_URI=https://auth.${DOMAIN}/realms/ots-erp/protocol/openid-connect/certs'
+      - 'OIDC_TOKEN_URI=http://keycloak:8080/realms/ots-erp/protocol/openid-connect/token'
+      - 'KEYCLOAK_URL=http://keycloak:8080'
+      - 'KEYCLOAK_REALM=ots-erp'
+      - 'KEYCLOAK_ADMIN_CLIENT_ID=${KEYCLOAK_ADMIN_CLIENT_ID}'
+      - 'KEYCLOAK_ADMIN_CLIENT_SECRET=${KEYCLOAK_ADMIN_CLIENT_SECRET}'
+      - 'KEYCLOAK_APP_CLIENT_ID_WEB=${KEYCLOAK_APP_CLIENT_ID_WEB}'
+      - 'KEYCLOAK_APP_CLIENT_ID_MOBILE=${KEYCLOAK_APP_CLIENT_ID_MOBILE}'
+      - 'KEYCLOAK_WEBHOOK_SECRET=${KEYCLOAK_WEBHOOK_SECRET}'
+      - 'SERVER_PORT=8080'
+      - 'MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE=health,info,prometheus'
+      - 'MANAGEMENT_ENDPOINT_HEALTH_SHOW_DETAILS=when_authorized'
+      - 'LOG_PATH=/logs'
+    volumes:
+      - 'app-logs:/logs'
+    networks:
+      - ots-network
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD-SHELL", "curl -f http://localhost:8080/actuator/health || exit 1" ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.backend-api.rule=Host(`api.${DOMAIN}`)"
+      - "traefik.http.routers.backend-api.entrypoints=websecure"
+      - "traefik.http.routers.backend-api.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.backend-api.middlewares=security-headers@file,rate-limit@file,cors-headers@file"
+      - "traefik.http.services.backend-api.loadbalancer.server.port=8080"
+
+  ots-erp-front:
+    image: '${FRONTEND_IMAGE:-ots-erp-frontend:latest}'
+    container_name: ots-erp-frontend
+    restart: unless-stopped
+    tmpfs:
+      - /var/cache/nginx
+      - /var/run
+      - /tmp
+    networks:
+      - ots-network
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: [ "CMD", "wget", "--quiet", "--tries=1", "--spider", "http://127.0.0.1:80/" ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.frontend.rule=Host(`${DOMAIN}`)"
+      - "traefik.http.routers.frontend.entrypoints=websecure"
+      - "traefik.http.routers.frontend.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.frontend.middlewares=security-headers@file,compress@file"
+      - "traefik.http.services.frontend.loadbalancer.server.port=80"
+      - "traefik.http.routers.frontend.priority=1"
