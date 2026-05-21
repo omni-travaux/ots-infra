@@ -1,0 +1,95 @@
+name: Deploy
+
+on:
+  repository_dispatch:
+    types: [deploy]
+  workflow_dispatch:
+    inputs:
+      service:
+        description: 'Service to deploy'
+        required: true
+        type: choice
+        options:
+          - backend
+          - frontend
+          - all
+          - infra
+          - config
+          - keycloak-spi
+      tag:
+        description: 'Image tag (default: latest)'
+        required: false
+        default: 'latest'
+      config_services:
+        description: 'Config services to restart (comma-separated)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  deploy:
+    name: Deploy to Production
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve parameters
+        id: params
+        run: |
+          if [[ "${{ github.event_name }}" == "repository_dispatch" ]]; then
+            SERVICE="${{ github.event.client_payload.service }}"
+            TAG="${{ github.event.client_payload.tag }}"
+          else
+            SERVICE="${{ inputs.service }}"
+            TAG="${{ inputs.tag }}"
+          fi
+          echo "service=${SERVICE}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+          OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          echo "owner=${OWNER}" >> "$GITHUB_OUTPUT"
+          echo "backend_image=ghcr.io/${OWNER}/ots-backend:${TAG}" >> "$GITHUB_OUTPUT"
+          echo "frontend_image=ghcr.io/${OWNER}/ots-frontend:${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy via SSH
+        uses: appleboy/ssh-action@v1.2.1
+        env:
+          SERVICE:         ${{ steps.params.outputs.service }}
+          TAG:             ${{ steps.params.outputs.tag }}
+          BACKEND_IMAGE:   ${{ steps.params.outputs.backend_image }}
+          FRONTEND_IMAGE:  ${{ steps.params.outputs.frontend_image }}
+          GHCR_TOKEN:      ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USER:       ${{ steps.params.outputs.owner }}
+          PROJECT_PATH:    ${{ secrets.PROJECT_PATH }}
+          CONFIG_SERVICES: ${{ inputs.config_services || '' }}
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          envs: SERVICE,TAG,BACKEND_IMAGE,FRONTEND_IMAGE,GHCR_TOKEN,GHCR_USER,PROJECT_PATH,CONFIG_SERVICES
+          script_stop: true
+          command_timeout: 30m
+          script: |
+            set -euo pipefail
+            cd "${PROJECT_PATH}"
+            git fetch origin main && git reset --hard origin/main
+            export BACKEND_IMAGE FRONTEND_IMAGE GHCR_TOKEN GHCR_USER CONFIG_SERVICES
+            bash scripts/deploy.sh "$SERVICE" "$TAG"
+
+      - name: Deployment summary
+        if: always()
+        run: |
+          {
+            echo "## Deployment Summary"
+            echo ""
+            echo "| Field | Value |"
+            echo "|-------|-------|"
+            echo "| **Service** | \`${{ steps.params.outputs.service }}\` |"
+            echo "| **Tag** | \`${{ steps.params.outputs.tag }}\` |"
+            echo "| **Triggered by** | ${{ github.actor }} |"
+            echo "| **Time** | $(date -u '+%Y-%m-%d %H:%M UTC') |"
+          } >> "$GITHUB_STEP_SUMMARY"
